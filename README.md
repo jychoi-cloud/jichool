@@ -227,7 +227,7 @@ uv run taxinvoice.py status --verify
 uv run amaranth.py browser    # 분리된 프로필의 연결용 Chrome 창 (로그인은 사용자가)
 uv run amaranth.py login      # 그 창의 로그인 세션을 저장 (expense.py와 공유)
 uv run amaranth.py ops        # 조회 작업 목록
-uv run amaranth.py call document_search '{"doc_no": "MYSC-2025-4940"}'
+uv run amaranth.py call document_search '{"doc_no": "MYSC-2025-9001"}'
 uv run amaranth.py tools --format openai   # GPT 함수 정의
 ```
 

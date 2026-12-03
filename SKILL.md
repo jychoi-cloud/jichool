@@ -402,13 +402,13 @@ uv run "$SKILL_DIR/expense.py" rule <profile> --merchant '<가맹점명>' \
 
 ## 7. 전자결재 문서 찾기·읽기 (`amaranth.py`, 조회 전용)
 
-사용자가 "예전에 올린 ○○ 결의 찾아줘", "MYSC-2025-4940 내용 봐줘", "작년 심사비 어떻게 올렸지?"처럼 **과거 문서를 근거로 삼고 싶을 때** 쓴다. 다른 사람이 기안한 문서도 사용자에게 열람 권한(결재·참조·공개)이 있으면 나온다.
+사용자가 "예전에 올린 ○○ 결의 찾아줘", "MYSC-2025-9001 내용 봐줘", "작년 심사비 어떻게 올렸지?"처럼 **과거 문서를 근거로 삼고 싶을 때** 쓴다. 다른 사람이 기안한 문서도 사용자에게 열람 권한(결재·참조·공개)이 있으면 나온다.
 
 ```sh
 uv run "$SKILL_DIR/amaranth.py" ops                                   # 가능한 조회 목록
-uv run "$SKILL_DIR/amaranth.py" call document_search '{"doc_no": "MYSC-2025-4940"}'
+uv run "$SKILL_DIR/amaranth.py" call document_search '{"doc_no": "MYSC-2025-9001"}'
 uv run "$SKILL_DIR/amaranth.py" call document_search '{"title": "심사비", "date_from": "2025-01-01"}'
-uv run "$SKILL_DIR/amaranth.py" call document_view '{"doc_id": 105574}'
+uv run "$SKILL_DIR/amaranth.py" call document_view '{"doc_id": 1}'
 uv run "$SKILL_DIR/amaranth.py" call document_boxes                   # 문서함 menuId (search의 box)
 uv run "$SKILL_DIR/amaranth.py" call expense_list '{"form_id": "1210"}'  # 내 ERP 결의 목록
 uv run "$SKILL_DIR/amaranth.py" call purpose_codes '{"form_id": 1210}'   # 용도 코드, deductFg 5 = 원천징수

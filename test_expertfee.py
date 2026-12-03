@@ -10,9 +10,12 @@ import tempfile
 import expertfee as ef
 from expense import ExpenseError
 
+# 운영비 계좌는 사용자 PC 설정에서 읽는다. 테스트는 가상 계좌.
+ef.operating_account = lambda: {"bankCd": "040", "bankNm": "국민", "account": "00000000000000", "holder": "가상회사"}
+
 
 def check_withholding():
-    # 실제 결의 금액으로 맞춘다: 5019(기타 600,000), 중서원 심사비(기타 300,000), 4940(사업 300,000), 규제간담회(기타 3,500,000)
+    # 실제 결의 금액으로 맞춘다: 9009(기타 600,000), 중서원 심사비(기타 300,000), 9001(사업 300,000), 규제간담회(기타 3,500,000)
     cases = [("other", 600000, 52800, 547200), ("other", 300000, 26400, 273600), ("business", 300000, 9900, 290100),
              ("other", 3500000, 308000, 3192000), ("other", 125000, 0, 125000), ("other", 125010, 11000, 114010),
              ("business", 33000, 0, 33000), ("business", 34000, 1120, 32880)]
@@ -95,7 +98,7 @@ def check_plan(folder):
     del bad["payees"][0]["documents"]["idCard"]
     issues = ef.build_plan(bad, folder)["issues"]
     assert any("예금주" in i for i in issues) and any("신분증 사본 첨부 필요" in i for i in issues)
-    # 4446처럼 영문 예금주: 확인하면 통과, 거래처·예금주는 통장 이름, 적요는 한글 이름
+    # 9010처럼 영문 예금주: 확인하면 통과, 거래처·예금주는 통장 이름, 적요는 한글 이름
     english = spec_for(folder)
     english["payees"][0].update(holder="HONG GILDONG", holderConfirmed=True, purpose="발표 심사비")
     plan = ef.build_plan(english, folder)
@@ -149,7 +152,7 @@ def check_erp_rows(folder):
     assert ef.erp_plan(mixed, context)["rows"][0]["trNm"] == "HONG GILDONG"
     assert ef.bank_code(context["banks"], "하나은행")["bankCd"] == "810"
     assert ef.bank_code(context["banks"], "없는은행") is None
-    print("ERP 행: 0300·증빙 9(기타)·KEB하나 810·거래처=사람·부가세 0 (실제 임시보관 128780 재조회 값과 같은 모양) 통과")
+    print("ERP 행: 0300·증빙 9(기타)·KEB하나 810·거래처=사람·부가세 0 (실제 임시보관 문서 재조회 값과 같은 모양) 통과")
 
 
 def check_scan(folder):
@@ -219,7 +222,7 @@ def check_real_world(folder):
 
 
 def check_titles(folder):
-    """제목은 실제 사례를 그대로 재현해야 한다: 5019(한 명=적요), 4446(공통 용도·외 N인), 1509(총N인), 4112(1212)."""
+    """제목은 실제 사례를 그대로 재현해야 한다: 9009(한 명=적요), 9010(공통 용도·외 N인), 9004(총N인), 9005(1212)."""
     one = {"program": "2026인베스트경기", "purpose": "1:1 자문비", "memoTemplate": "{program}_{purpose}({name})"}
     assert ef.title_for(one, [{"name": "안아름"}]) == "2026인베스트경기_1:1 자문비(안아름)"
     fintech = {"program": "2026핀테크", "purpose": "해외 데모데이(Singapore) 심사비", "memoTemplate": "{program}_{purpose}({name})",
@@ -240,11 +243,11 @@ def check_titles(folder):
     other = dict(mixed["payees"][0], name="김철수", holder="김철수", project="PP0002")
     mixed["payees"].append(other)
     assert any("사업별로 문서를 나누세요" in i for i in ef.build_plan(mixed, folder)["issues"])
-    print("제목: 5019·4446·1509·4112 실제 제목 재현, 공통 용도, 제목 확인 관문, 사업 섞임 차단 통과")
+    print("제목: 9009·9010·9004·9005 실제 제목 재현, 공통 용도, 제목 확인 관문, 사업 섞임 차단 통과")
 
 
 def check_transfer(folder):
-    """1212 원천세 이체(실제 4112·5649 규칙, 테스트 임시보관 128786 재조회 값): 사람마다 한 행, 0360 보통예금,
+    """1212 원천세 이체(실제 9005·9006 규칙, 테스트 임시보관 문서 재조회 값): 사람마다 한 행, 0360 보통예금,
     증빙 기타, 수취 = 국민 운영비 계좌 (주)엠와이소셜컴퍼니, 첨부 = 0. 원천세 계산 + N-1. 비용지급확인서."""
     spec = spec_for(folder, funding="project", projectAccount="국민 2026핀테크 123456", transferConfirmed=False)
     second = dict(spec["payees"][0], name="김철수", holder="김철수", incomeType="business", gross=400000)
@@ -268,7 +271,7 @@ def check_transfer(folder):
     sub = ef.erp_transfer(sub, context)
     row = sub["rows"][0]
     assert (row["cashCd"], row["attrCd"], row["trNm"], row["bankCd"], row["baNb"], row["depositorDc"], row["formId"]) == (
-        "0360", "9", "", "040", "80173704008641", "(주)엠와이소셜컴퍼니", 1212)
+        "0360", "9", "", "040", "00000000000000", "가상회사", 1212)
     assert (row["sumAm"], row["vatAm"]) == (52800, 0) and sub["head"]["docTitle"] == sub["head"]["title"]
     operating = ef.build_plan(spec_for(folder), folder)
     assert operating["transfer"]["plan"] is None and operating["transfer"]["required"] is False
