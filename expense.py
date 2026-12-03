@@ -259,12 +259,14 @@ class Client:
             "sunginNb": "", "tabFg": "1", "baNbList": [], "isShowCardPrivacy": "", "isShowAccountPrivacy": ""})
 
     def cards(self, start, end, card_name, include_applied=False):
+        """card_name은 카드 이름 하나 또는 목록이다. 사업용 체크카드는 한 사업에 사람마다 카드가 있어 목록으로 받는다."""
+        names = [card_name] if isinstance(card_name, str) else list(card_name)
         params = {"issDtFrom": start, "issDtTo": end, "regNb": "", "trNm": "",
                   "amFrom": "", "amTo": "", "sunginNb": "", "tabFg": "1",
                   "baNbList": [], "isShowCardPrivacy": "", "isShowAccountPrivacy": ""}
-        cards = [card for card in self.card_list(start, end) if card.get("cardNm") == card_name]
-        if len(cards) != 1:
-            raise ExpenseError("이름이 정확히 일치하는 카드를 한 개 선택할 수 없습니다.")
+        cards = [card for card in self.card_list(start, end) if card.get("cardNm") in names]
+        if not names or len(names) != len(set(names)) or len(cards) != len(names):
+            raise ExpenseError("이름이 정확히 일치하는 카드를 한 개씩 선택할 수 없습니다.")
         params["baNbList"] = [{"baNb": row["cardCd"], "cardFg": row["cardFg"]} for row in cards]
         indexes = self.post(API + "0ap00029", params)
         rows = []
@@ -274,11 +276,12 @@ class Client:
             rows.extend(self.post(API + "0ap00030", {**params, "cardKeyList": keys,
                                                      "usingCardList": [], "linkKey": ""}))
         card_types = {row["cardCd"]: row["cardFg"] for row in cards}
+        card_names = {row["cardCd"]: row["cardNm"] for row in cards}
         for row in rows:
             if row.get("cardCd") not in card_types or not start <= row["issDt"] <= end:
                 raise ExpenseError("선택한 카드 또는 기간 밖의 거래가 반환됐습니다.")
             row["cardFg"] = card_types[row["cardCd"]]
-            row["cardNm"] = card_name
+            row["cardNm"] = card_names[row["cardCd"]]
         if include_applied:
             return rows
         return [row for row in rows if row.get("appYn") == "N"
@@ -355,7 +358,8 @@ def verify_receipt(transaction, receipts):
             raise ExpenseError("영수증 상세조회 결과의 회사 또는 거래순번이 다릅니다.")
 
 
-def collect(client, start, end, form_id, card_name, accounting_date=""):
+def collect(client, start, end, form_id, card_name, accounting_date="", history=None):
+    """history를 주면 그 승인 이력을 그대로 쓴다(호출한 쪽이 더 긴 기간을 이미 조회한 경우)."""
     start, end = date_value(start), date_value(end)
     if start > end:
         raise ExpenseError("시작일이 종료일보다 늦습니다.")
@@ -381,7 +385,7 @@ def collect(client, start, end, form_id, card_name, accounting_date=""):
             "accountingDate": accounting_date, "cards": cards, "receipts": receipts,
             "dateRules": client.post("/personal/modulecommon/config/getConfig", {
                 "syscfg": [{"moduleCd": "A", "ctrCd": key} for key in ("51", "60", "68", "Z3")]}),
-            "history": client.history(since, end, form_id),
+            "history": history if history is not None else client.history(since, end, form_id),
             "cashTypes": client.post("/personal/APCodePicker/ApAcashcdTypeCode", {
                 "helpTy": "ACASHCD_TYPE_CODE", "langkind": "KOR", "multiCode": [int(form_id)]}),
             "projects": client.codepicker("SPJT_CODE_AUTH", empCd=client.erp["userCode"], useYn="ALL"),
@@ -871,7 +875,7 @@ def match_command(args):
 
 def show_plan(plan):
     print(plan["head"]["docTitle"])
-    print(f"카드: {plan['source'].get('cardName', '미지정')} / 회계처리일: {plan['head']['isuDt'] or '확인 필요'}")
+    print(f"카드: {card_label(plan['source'].get('cardName')) or '미지정'} / 회계처리일: {plan['head']['isuDt'] or '확인 필요'}")
     for message in plan.get("unresolved", []):
         print("전체 확인: " + message)
     for index, item in enumerate(plan["rows"], 1):
@@ -974,6 +978,10 @@ def exclude(args):
     show_plan(plan)
 
 
+def card_label(card_name):
+    return ", ".join(card_name) if isinstance(card_name, list) else str(card_name or "")
+
+
 def review_html(plan):
     escape = lambda value: html.escape(str(value if value is not None else ""))
     sections = []
@@ -1030,7 +1038,7 @@ def review_html(plan):
             "th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #ddd}th{width:150px}"
             "aside{padding:16px;background:#f3f4f5}p{color:#604619}</style>"
             f"<h1>{escape(plan['head']['docTitle'])}</h1>"
-            f"<p>카드: {escape(plan['source'].get('cardName'))} · 회계처리일: {escape(plan['head']['isuDt'] or '확인 필요')}</p>"
+            f"<p>카드: {escape(card_label(plan['source'].get('cardName')))} · 회계처리일: {escape(plan['head']['isuDt'] or '확인 필요')}</p>"
             f"<p><strong>{escape(summary)}</strong></p>{notes}"
             "<aside>그룹웨어에서 조회한 카드 승인정보의 검토용 화면입니다. 원본 영수증 이미지나 제출용 증빙 파일이 아닙니다. "
             "각 거래의 승인일자·승인번호·금액을 대조했습니다. 추가 품목 영수증이 필요한 지출은 해당 원본을 별도로 확인하세요.</aside>"
@@ -1200,6 +1208,38 @@ def render_native(initial, uc, title, today, layout=(2, 2), body_hook=None, wrap
     return result
 
 
+def fill_labeled_cells(body, fields):
+    """본문 하단 '이름 | 값' 2칸 행에서 값 칸의 글자만 바꾼다(예: 은행명·계좌번호·비고).
+    양식 기본 문구 대신 과거 같은 사업 문서의 값을 넣을 때 쓴다. 서식이 다르면 멈춘다."""
+    for label, value in fields.items():
+        pattern = re.compile(r"(<tr\b[^>]*>\s*<td\b[^>]*>(?:(?!</td>).)*?" + re.escape(label)
+                             + r"(?:(?!</td>).)*?</td>\s*<td\b[^>]*>)((?:(?!</td>).)*?)(</td>)", re.S | re.I)
+        matches = [match for match in pattern.finditer(body)
+                   if re.sub(r"<[^>]+>|\s", "", match[0].split("</td>", 1)[0]) == label]
+        if len(matches) != 1:
+            raise ExpenseError(f"전자결재 본문 하단의 '{label}' 칸을 한 곳으로 찾을 수 없습니다. 양식이 바뀌었는지 확인하세요.")
+        match = matches[0]
+        # 값 칸의 첫 문단·글자 서식은 그대로 두고 글자만 바꾼다. 여러 줄이면 <br>로 잇는다.
+        paragraph = re.search(r"<p\b[^>]*>", match[2], re.I)
+        span = re.search(r"<span\b[^>]*>", match[2], re.I)
+        text = "<br>".join(html.escape(line) for line in str(value).split("\n"))
+        cell = ((paragraph[0] if paragraph else "<p>") + (span[0] if span else "<span>")
+                + text + "</span></p>")
+        body = body[:match.start(2)] + cell + body[match.end(2):]
+    return body
+
+
+def native_contents(initial, uc, plan, today):
+    """plan["native"]가 있으면 그 사업의 과거 문서 모양(결재란 머리 유무·하단 칸 값)을 따른다."""
+    native = plan.get("native") or {}
+    fields = native.get("fields") or {}
+    hook = (lambda body: fill_labeled_cells(body, fields)) if fields else None
+    contents = render_native(initial, uc, plan["head"]["docTitle"], today, body_hook=hook, wrap=native.get("wrap", True))
+    if any(html.escape(str(value).split("\n")[0]) not in contents for value in fields.values()):
+        raise ExpenseError("전자결재 본문 하단에 검토안 값이 반영되지 않았습니다.")
+    return contents
+
+
 def verify_native_links(contents, rows):
     links = []
     for _, href in re.findall(r'''\bhref=(["'])(.*?)\1''', contents, re.S | re.I):
@@ -1226,8 +1266,8 @@ def eap_draft_payload(initial, client, plan, appro_key, contents, attachments=()
     if data.get("appdocinfo") or len(data["docnumtype"]) != 1 or not data["hidAppDocLine"]:
         raise ExpenseError("신규 전자결재 기본 설정을 확인할 수 없습니다.")
     uc, form = client.uc, data["form_info"]
-    if str(form["form_id"]) != str(form_id) or str(form_id) not in ("1211", "1210", "1212") or str(data["outProcessInfo"]["contents_tp"]) != "3":
-        raise ExpenseError("검증한 지출결의 양식(1211 법인카드, 1210 세금계산서·전문가 활용비, 1212 원천세 자금이체)만 임시저장할 수 있습니다.")
+    if str(form["form_id"]) != str(form_id) or str(form_id) not in ("1211", "1210", "1212", "1216") or str(data["outProcessInfo"]["contents_tp"]) != "3":
+        raise ExpenseError("검증한 지출결의 양식(1211 법인카드, 1210 세금계산서·전문가 활용비, 1212 원천세 자금이체, 1216 사업용 체크카드)만 임시저장할 수 있습니다.")
     params = {"doc_id": 0, "form_id": int(form["form_id"]), "numbering_id": data["docnumtype"][0]["cd_val"],
               "rep_dt": None, "repdt_mod_yn": "0", "co_id": uc["compSeq"], "dept_id": uc["deptSeq"],
               "biz_id": uc["bizSeq"], "user_id": uc["empSeq"], "co_nm": uc["compName"],
@@ -1293,6 +1333,9 @@ def verify_saved(client, journal):
     if "%3C" in contents[:30].upper():
         contents = urllib.parse.unquote(contents)
     verify_native_links(contents, saved["detail"])
+    for value in ((expected.get("native") or {}).get("fields") or {}).values():
+        if html.escape(str(value).split("\n")[0]) not in contents:
+            raise ExpenseError("저장된 전자결재 본문 하단 값(은행·계좌·비고 등)이 검토안과 다릅니다.")
     if journal.get("pdf"):
         attached = eap["resultMap"]["fileAttachInfo"]
         if len(attached) != 1 or not attached[0].get("fileKey"):
@@ -1443,9 +1486,10 @@ def continue_draft(client, journal, journal_path):
         save("erp_saved")
     initial = eap_init(client, form["formId"], journal["approKey"])
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime("%Y-%m-%d")
-    contents = render_native(initial, client.uc, head["docTitle"], today)
+    contents = native_contents(initial, client.uc, plan, today)
     verify_native_links(contents, detail)
-    payload = eap_draft_payload(initial, client, plan, journal["approKey"], contents, journal.get("attachments", []))
+    payload = eap_draft_payload(initial, client, plan, journal["approKey"], contents, journal.get("attachments", []),
+                                form_id=str(form["formId"]))
     journal["eapPayload"] = payload
     save("eap_attempted")
     try:
@@ -1518,7 +1562,9 @@ def draft(args):
         if not raw.startswith(b"%PDF-"):
             raise ExpenseError("증빙 PDF를 확인하세요.")
         pdf = {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
-    if any(item.get("amountAdjustment") and (not pdf or item["amountAdjustment"]["sha256"] != pdf["sha256"]) for item in plan["rows"]):
+    # 통장 거래내역서(엑셀) 근거는 첨부 대신 저장 직전 파일 해시로 확인한다(사업용 체크카드 흐름).
+    if any(item.get("amountAdjustment") and item["amountAdjustment"].get("source") != "bankStatement"
+           and (not pdf or item["amountAdjustment"]["sha256"] != pdf["sha256"]) for item in plan["rows"] if not item.get("excluded")):
         raise ExpenseError("금액 수정 근거와 동일한 PDF를 첨부해야 합니다.")
     key = hashlib.sha256("|".join(sorted(identities)).encode()).hexdigest()
     directory = CONFIG / "drafts"
