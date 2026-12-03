@@ -47,6 +47,12 @@ uv run "$SKILL_DIR/prepaid.py" prepare --month 2026-11 --statement "<통장 파�
 - **통장 거래내역서가 무조건 기준이다.** 짝지은 행은 통장 출금일을 증빙일자로, 출금액을 금액으로 쓴다(`appliedFromStatement`). 그 달 통장에서 나가지 않은 카드 거래는 이번 결의에서 자동으로 뺀다(`excludedNotWithdrawn`, 다음 달 출금분). 결과 표에 바뀐 행과 뺀 행을 그대로 보여 준다.
 
 ### 3. 모르는 것만 묻는다
+**용도는 과거 이력보다 회사 기준([EXPENSE_RULES.md](EXPENSE_RULES.md))이 우선이다.** `prepare`·`sheet`가 끝날 때 자동으로 적용하고(`companyRules`), 따로 다시 돌리려면 `prepaid.py rules <plan> --out <새 plan>`.
+- 괄호 속 대상에 외부인(`소속 이름`·`소속 N인`)이 1명이라도 있으면 → 사업활동비, 회의 식대·음료면 → 회의비
+- 교통·출장 경비(항공·택시·버스·렌터카·비자·숙박·여행자보험·패스트트랙 등)이고 대상이 모두 직원(이름만·`MYSC N인`) → 여비교통비
+- 교통·출장 경비인데 대상이 없거나 `외 전체`처럼 알 수 없으면 → 질문(바꾸지 않음)
+- 용도가 여비교통비·사업활동비·회의비가 아닌 행(기타지급수수료 등)은 건드리지 않는다
+
 사용자가 사업비 관리 시트 사용내역(통장내역 기준) 탭을 주면 **적요는 시트 상세 적요를 그대로** 넣는다(과거 문서 적요보다 우선). 통장 거래일·통장 금액 머리글로 열을 찾고, 결의 행과 날짜·금액이 1:1로 맞는 줄만 넣는다. 한 출금을 시트에서 여러 줄로 나눠 적었으면(`splits`) 어느 적요를 쓸지 묻는다.
 ```sh
 uv run "$SKILL_DIR/prepaid.py" sheet <plan> --sheet "<사용내역 csv·xlsx>" --column R --out <새 plan>
@@ -67,13 +73,33 @@ uv run "$SKILL_DIR/prepaid.py" confirm <plan> --index 1 --reason '<사용자 답
 uv run "$SKILL_DIR/expense.py" inspect <plan>
 ```
 
+### 3-1. 첨부·참조문서
+- **첨부**: `prepare`에 준 예금거래내역서는 저장할 때 자동으로 첨부된다(`plan.attachments`). 사업팀이 요청한 파일은 저장할 때 `--attach`로 더한다(pdf·xls·xlsx·csv·hwp·hwpx·docx·pptx·jpg·png·zip). 저장 후 첨부를 내려받아 원본과 해시로 대조한다.
+- **참조문서(출장계획서)**: 적요에 `N월 {장소} 출장`이 있으면 출장계획서(양식 1199) 후보를 찾는다. 제목에 장소가 있고 사용월과 같은 달인 것이 앞, 제목 앞 `[다른 사업]`은 뒤. 사용자가 고른 문서를 `--pick`으로 기록한다.
+```sh
+uv run "$SKILL_DIR/prepaid.py" trips <plan> --out <새 plan>                       # 후보 보기
+uv run "$SKILL_DIR/prepaid.py" trips <새 plan> --pick 9011 --pick 9012 --out <plan>   # 선택 기록
+```
+  참조문서를 저장 요청에 넣는 형식은 아직 확인 중이다. 그때까지 고른 문서는 저장 후 사용자에게 "그룹웨어에서 참조문서로 붙여 주세요"라고 번호·제목을 알려 준다.
+
 ### 4. 저장 직전 표 하나 → "저장해줘"
 제목, 회계처리일·지급요청일, 카드, 건수·합계, 본문 하단 값(계좌는 끝 4자리만), 행별 적요·용도를 한 표로 보여 주고 "바꿀 것만 말씀해 주세요". 승인받으면:
 ```sh
 uv run "$SKILL_DIR/expense.py" check <plan>
-uv run "$SKILL_DIR/expense.py" draft <plan>
+uv run "$SKILL_DIR/expense.py" draft <plan> [--attach "<사업팀 요청 파일>" ...]
 ```
 저장 후 임시보관 문서를 재조회해 행·영수증 링크·본문 하단 값까지 확인한다. **상신은 사용자가 그룹웨어에서 직접** 한다.
+
+### 상신 전 사용자가 그룹웨어에서 하는 일 (아직 사람이 함)
+임시보관 뒤 실무자가 직접 하는 순서다. 자동화하면 이 순서대로 넣는다.
+
+1. 내용 확인 — 행·금액·적요·본문 하단
+2. 결재 라인 지정 — 양식 기본 라인(기안자 결재 + 필수 합의)에 사업별 결재자를 더한다
+3. 수신·참조 추가 — 기본 참조(필수 부서) 외에 사업팀 등을 더한다
+4. 참조문서 — 출장 지출이 있으면 그 출장의 **출장계획서** 문서를 붙인다
+5. 첨부파일 — 예금거래내역서(그 달 사업 통장), 그 외 사업팀이 요청한 파일
+
+참고(API): 작성기 초기화(`/eap/eap110A03`, 임시보관 문서의 approKey·docId)가 지금 값을 돌려준다 — 결재 라인 `hidAppDocLine`, 참조 `hidRefer`, 수신 `hidReceive`, 참조문서 `referenceDocInfo`, 첨부 `fileAttachInfo`. 저장 요청에는 `appdocLineList`·`appdocReceiveList`·`appdocRefList`·`appdocFileList`로 들어간다. 참조문서 후보는 `document_search`(`/eap/eap110A46`, 참조문서 선택 화면의 검색)로 찾는다. 상신된 과거 문서의 결재 라인을 읽는 경로는 아직 확인하지 않았다.
 
 ### 5. 남기기
 SKILL.md 3~5번대로 `learn.py record-many`(`--flow prepaid`, key = 가맹점), `run`, `review`·`propose`, `report`. 사용자가 고친 적요 형식이나 "이 사업은 비고를 이렇게" 같은 말은 `note`로 남긴다.

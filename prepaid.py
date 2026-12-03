@@ -362,6 +362,89 @@ def apply_bank_basis(plan, bank, statement_path):
     return changed, excluded
 
 
+# ---------------------------------------------------------------- 회사 기준(EXPENSE_RULES.md)
+# 외부인이 1명이라도 포함된 지출은 사업활동비(회의 식대·음료면 회의비). 대관비는 사업활동비.
+# 여비교통비는 MYSC 직원만의 교통·출장 경비. 계정 코드는 고정하지 않고 양식의 용도 이름으로 찾는다.
+TRAVEL_WORDS = re.compile(r"항공|택시|버스|렌트|렌터카|비자|기차|철도|KTX|SRT|교통|패스트\s*트랙|숙박|숙소|여행자\s*보험|주차|주유|유류")
+VENUE_WORDS = re.compile(r"대관|공간\s*대여|장소\s*대여")
+MEETING_WORDS = re.compile(r"회의(비)?\s*(식대|음료|다과|비)|회의\s*식|미팅\s*(식대|음료|다과)")
+NOT_PERSON = re.compile(r"^(\d+\s*[급인명박]|취소|재결제|왕복|편도|단가|추가|등|총|\d)|적용|결제")
+RULE_PURPOSES = ("여비교통비", "사업활동비", "회의비")
+
+
+def people_in(memo):
+    """적요 괄호 속 사람들. 직원은 이름만(또는 'MYSC 3인'), 외부인은 '소속 이름'·'소속 N인'으로 적는 관례를 따른다."""
+    people = []
+    for group in re.findall(r"\(([^()]*)\)", memo):
+        for part in re.split(r"[,/·]", group):
+            part = part.strip()
+            if part and not NOT_PERSON.search(part):
+                people.append(part)
+    return people
+
+
+def person_kind(text):
+    words = text.split()
+    if words and words[0].upper() == "MYSC":
+        return "internal"
+    if len(words) == 1 and re.fullmatch(r"[가-힣]{2,4}", words[0]):
+        return "internal"
+    if len(words) >= 2:
+        return "external"
+    return "unknown"
+
+
+def apply_company_rules(plan):
+    """EXPENSE_RULES.md의 용도 기준을 적요에 적용한다. 확실하면 바꾸고, 대상을 알 수 없으면 질문으로 남긴다.
+    용도가 여비교통비·사업활동비·회의비(또는 비어 있음)인 행만 본다(접대비 등 다른 계정은 그대로)."""
+    names = {str(c["typeNm"]): str(c["typeCd"]) for c in plan["source"]["cashTypes"]}
+    codes = {name: names.get(name) for name in RULE_PURPOSES}
+    if not all(codes.values()):
+        return [], []
+    activity, travel, meeting = codes["사업활동비"], codes["여비교통비"], codes["회의비"]
+    changed, questions = [], []
+    for n, item in enumerate(plan["rows"], 1):
+        row = item["expense"]
+        if item.get("excluded") or str(row.get("cashCd") or "") not in ("", *codes.values()):
+            continue
+        memo = row.get("rmkDc") or ""
+        people = people_in(memo)
+        kinds = {person_kind(p) for p in people}
+        target, reason = None, ""
+        if VENUE_WORDS.search(memo):
+            target, reason = activity, "대관비는 사업활동비(회사 기준)"
+        elif "external" in kinds:
+            if MEETING_WORDS.search(memo):
+                target, reason = meeting, "외부인이 포함된 회의 식대·음료는 회의비(회사 기준)"
+            else:
+                target, reason = activity, "외부인이 포함된 지출은 사업활동비(회사 기준)"
+        elif TRAVEL_WORDS.search(memo):
+            if re.search(r"외\s*전체|전원|일행", memo) or not people or "unknown" in kinds:
+                questions.append(f"{n}행 {row['trNm']} {row['sumAm']:,}원: 누구의 경비인지 적요로 알 수 없습니다. "
+                                 "MYSC 직원만이면 여비교통비, 외부인이 1명이라도 있으면 사업활동비입니다(회사 기준).")
+                continue
+            target, reason = travel, "MYSC 직원만의 교통·출장 경비는 여비교통비(회사 기준)"
+        if target and str(row.get("cashCd") or "") != target:
+            before = row.get("cashCd") or ""
+            row["cashCd"] = target
+            item.setdefault("proposed", {})["cashCd"] = {"value": target, "source": reason}
+            item["confirmedFields"] = sorted(set(item.get("confirmedFields", [])) | {"cashCd"})
+            item["issues"] = ex.row_issues(row, plan["source"])
+            changed.append({"row": n, "merchant": row["trNm"], "from": before, "to": target, "reason": reason})
+    plan["companyRules"] = {"changed": changed, "questions": questions}
+    plan["unresolved"] = [u for u in plan.get("unresolved", []) if "(회사 기준)" not in u] + questions
+    return changed, questions
+
+
+def rules_command(args):
+    plan = ex.read_private(args.plan)
+    changed, questions = apply_company_rules(plan)
+    ex.write_private(args.out, plan)
+    names = {str(c["typeCd"]): c["typeNm"] for c in plan["source"]["cashTypes"]}
+    print(json.dumps({"changed": [dict(c, **{"from": names.get(c["from"], c["from"]), "to": names.get(c["to"], c["to"])}) for c in changed],
+                      "questions": questions}, ensure_ascii=False, indent=2))
+
+
 # ---------------------------------------------------------------- 행 제안
 
 def stem(name):
@@ -447,6 +530,27 @@ def propose_rows(plan, group, cash_types, projects, month_number, other_document
         item["matchBasis"] = basis or "과거 이력 없음"
 
 
+def budget_dept(group):
+    """이 사업 가장 최근 문서의 행 사용부서(예산 부서). 작성자 부서와 다를 수 있다."""
+    latest = group["documents"][-1]
+    counts = collections.Counter((str(row.get("deptCd") or ""), row.get("deptNm") or "") for row in latest["detail"] if row.get("deptCd"))
+    if not counts:
+        return None
+    (code, name), _ = counts.most_common(1)[0]
+    return {"deptCd": code, "deptNm": name, "source": latest["head"].get("docTitle")}
+
+
+def apply_budget_dept(plan, group):
+    """행 사용부서와 머리 프로젝트를 이 사업 과거 문서대로 맞춘다. 비어 있거나 작성자 부서이면 편집 화면 저장이 막힐 수 있다."""
+    plan["head"].update(pjtCd=group["pjtCd"], pjtNm=group["pjtNm"])
+    dept = budget_dept(group)
+    if dept:
+        for item in plan["rows"]:
+            item["expense"].update(deptCd=dept["deptCd"], deptNm=dept["deptNm"])
+            item["proposed"]["deptCd"] = {"value": dept["deptCd"], "basis": f"이 사업 최근 문서({dept['source']})의 행 사용부서"}
+    return dept
+
+
 # ---------------------------------------------------------------- 명령
 
 def history_and_groups(client, end, months):
@@ -527,12 +631,13 @@ def prepare(args):
                           "source": f"이 사업 과거 문서 {rule['documents']}건 중 {rule['sameAsAccounting']}건이 지급요청일=회계처리일(말일)"}
     others = [d for g in groups.values() if g is not group for d in g["documents"]]
     propose_rows(plan, group, snapshot["cashTypes"], snapshot["projects"], int(start[4:6]), others)
+    dept = apply_budget_dept(plan, group)
     for item in plan["rows"]:
         item["expense"]["payDt"] = plan["dateChoice"]["payDate"]
         item["issues"] = ex.row_issues(item["expense"], plan["source"])
     plan["native"] = {"wrap": "divInterJson" in body["contents"], "fields": fields,
                       "source": {"docNo": body.get("docNo"), "title": latest["head"].get("docTitle")}}
-    plan["prepaid"] = {"project": {"pjtCd": group["pjtCd"], "pjtNm": group["pjtNm"], "reason": reason},
+    plan["prepaid"] = {"project": {"pjtCd": group["pjtCd"], "pjtNm": group["pjtNm"], "reason": reason, "dept": dept},
                        "historyMonths": args.months, "historyDocuments": len(group["documents"]),
                        "titleSource": latest["head"].get("docTitle"), "cards": names}
     unresolved = []
@@ -547,6 +652,7 @@ def prepare(args):
             unresolved.append(f"같은 달 같은 사업 문서가 이미 있습니다(상태 {document.get('approState')}): {document.get('docTitle')}. 새로 만들지 확인")
     if statement:
         plan["bankStatement"] = reconcile_bank(plan, statement)
+        plan["attachments"] = [str(Path(args.statement).resolve())]     # 예금거래내역서는 문서에 첨부한다
         apply_bank_basis(plan, plan["bankStatement"], args.statement)
         if any(item.get("amountAdjustment") for item in plan["rows"]) and not any(
                 rule.get("ctrCd") == "68" and rule.get("useYn") == "1"
@@ -556,6 +662,7 @@ def prepare(args):
             unresolved.append("통장 거래내역 계좌번호가 이 사업의 지난 문서 계좌와 다릅니다. 통장 파일 또는 사업을 확인")
         unresolved.extend(plan["bankStatement"]["questions"])
     plan["unresolved"] = unresolved
+    apply_company_rules(plan)
     ex.write_private(args.out, plan)
     review_path = str(Path(args.out).with_suffix(".review.html"))
     ex.write_private_text(review_path, ex.review_html(plan))
@@ -597,6 +704,93 @@ def ask_groups(plan, questions):
         group["total"] += row["sumAm"]
         group["asks"] |= kinds
     return [dict(group, asks=sorted(group["asks"])) for group in groups.values()]
+
+
+TRIP_FORM = "1199"          # 출장계획서(출장 신청서) 양식
+TRIP_WORD = re.compile(r"(?:(\d{1,2})월\s*)?([가-힣A-Za-z]{2,10}(?:-[가-힣A-Za-z]{2,10})?)\s*출장")
+TRIP_SKIP = {"해외", "국내", "출장", "현지", "이번", "지난"}
+
+
+def trip_mentions(plan):
+    """적요에 나온 출장(예: '11월 베트남 출장')을 장소별로 모은다. 장소 = '출장' 앞 낱말."""
+    trips = collections.OrderedDict()
+    for n, item in enumerate(plan["rows"], 1):
+        if item.get("excluded"):
+            continue
+        for match in TRIP_WORD.finditer(item["expense"].get("rmkDc") or ""):
+            place = match[2]
+            if place in TRIP_SKIP:
+                continue
+            trip = trips.setdefault(place, {"place": place, "rows": [], "total": 0})
+            trip["rows"].append(n)
+            trip["total"] += item["expense"]["sumAm"]
+    return list(trips.values())
+
+
+def trip_candidates(client, trips, month, project_words=(), months_before=4):
+    """출장계획서(1199) 중 제목에 장소(또는 사업 이름)가 있는 문서를 찾는다. 사용월에 가까운 것부터."""
+    start, end = month_range(month)
+    begin = months_before_date(start, months_before)
+    documents, page = [], 1
+    while True:
+        result = client.post("/eap/eap110A46", {"page": str(page), "pageSize": "100", "sfrDt": f"{begin[:4]}-{begin[4:6]}-{begin[6:]}",
+                             "stoDt": f"{end[:4]}-{end[4:6]}-{end[6:]}", "sDocTp": "", "sTitle": "출장", "sContents": "",
+                             "sUserNm": "", "sDocNo": "", "menuId": "", "docId": None}) or {}
+        rows = result.get("list") or []
+        documents += [row for row in rows if str(row.get("FORM_ID")) == TRIP_FORM]
+        if len(rows) < 100:
+            break
+        page += 1
+    month_number = int(start[4:6])
+    for trip in trips:
+        words = [w for w in re.split(r"-", trip["place"]) if w]
+        found = []
+        for row in documents:
+            title = row.get("DOC_TITLE") or ""
+            place_hit = any(word in title for word in words)
+            project_hit = any(word and word in title for word in project_words)
+            if not (place_hit or project_hit):
+                continue
+            months = {int(m) for m in re.findall(r"(?<!\d)(\d{1,2})[./]\s*\d{1,2}", title)} | {int(m) for m in re.findall(r"(\d{1,2})월", title)}
+            found.append({"docId": row["DOC_ID"], "docNo": row.get("DOC_NO"), "title": title, "drafter": row.get("USER_NM"),
+                          "reportedAt": (row.get("REP_DT") or "")[:10], "placeMatch": place_hit, "projectMatch": project_hit,
+                          "sameMonth": month_number in months,
+                          # 제목 앞 [사업명]이 이 사업이 아니면 다른 사업 출장일 가능성이 높다
+                          "otherProject": bool(re.match(r"\s*\[[^\]]+\]", title)) and not project_hit})
+        found.sort(key=lambda c: (c["otherProject"], not (c["placeMatch"] and c["sameMonth"]), not c["sameMonth"],
+                                  not c["placeMatch"], [-ord(ch) for ch in c["reportedAt"]]))
+        trip["candidates"] = found[:8]
+    return trips
+
+
+def months_before_date(day, count):
+    year, month = int(day[:4]), int(day[4:6]) - count
+    while month < 1:
+        year, month = year - 1, month + 12
+    return f"{year:04d}{month:02d}01"
+
+
+def trips_command(args):
+    plan = ex.read_private(args.plan)
+    month = plan.get("prepaid", {}).get("month") or plan["head"]["isuDt"][:4] + "-" + plan["head"]["isuDt"][4:6]
+    if args.pick:
+        chosen = []
+        for value in args.pick:
+            doc_id = int(value)
+            known = {c["docId"]: c for t in plan.get("tripCandidates", []) for c in t["candidates"]}
+            if doc_id not in known:
+                raise ExpenseError(f"{doc_id}는 출장계획서 후보에 없습니다. 먼저 trips로 후보를 조회하세요.")
+            chosen.append({key: known[doc_id][key] for key in ("docId", "docNo", "title")})
+        plan["references"] = chosen
+        ex.write_private(args.out, plan)
+        print(json.dumps({"references": chosen}, ensure_ascii=False, indent=2))
+        return
+    project = plan.get("prepaid", {}).get("project", {}).get("pjtNm") or ""
+    words = [w for w in re.split(r"[\s_]+", re.sub(r"^D_", "", project)) if len(w) >= 3]
+    trips = trip_candidates(ex.Client(), trip_mentions(plan), month, words)
+    plan["tripCandidates"] = trips
+    ex.write_private(args.out, plan)
+    print(json.dumps({"trips": trips}, ensure_ascii=False, indent=2))
 
 
 def column_index(letter):
@@ -679,9 +873,11 @@ def apply_sheet_memos(plan, sheet):
 def sheet_command(args):
     plan = ex.read_private(args.plan)
     result = apply_sheet_memos(plan, read_budget_sheet(args.sheet, args.column or ""))
+    rule_changes, rule_questions = apply_company_rules(plan)      # 적요가 바뀌었으니 용도 기준을 다시 적용
     ex.write_private(args.out, plan)
     long_memos = [a for a in result["applied"] if len(a["memo"]) > 80]
     print(json.dumps({"applied": len(result["applied"]), "splits": result["splits"], "missing": result["missing"],
+                      "companyRules": {"changed": rule_changes, "questions": rule_questions},
                       "over80": long_memos,
                       "stillAsk": [{"row": n, "merchant": i["expense"]["trNm"], "issues": i["issues"]}
                                    for n, i in enumerate(plan["rows"], 1) if not i.get("excluded") and i.get("issues")]},
@@ -718,6 +914,15 @@ def main():
     command.add_argument("--column", help="적요 열 글자(예: R). 생략하면 '상세 적요' 머리글")
     command.add_argument("--out", required=True)
     command.set_defaults(run=sheet_command)
+    command = commands.add_parser("trips", help="적요의 출장을 찾아 출장계획서(1199) 참조문서 후보 조회 / --pick으로 선택")
+    command.add_argument("plan")
+    command.add_argument("--pick", action="append", help="참조문서로 붙일 출장계획서 docId(반복)")
+    command.add_argument("--out", required=True)
+    command.set_defaults(run=trips_command)
+    command = commands.add_parser("rules", help="회사 기준(EXPENSE_RULES.md) 용도 규칙 다시 적용: 외부인 교통·대관비 → 사업활동비")
+    command.add_argument("plan")
+    command.add_argument("--out", required=True)
+    command.set_defaults(run=rules_command)
     command = commands.add_parser("confirm", help="확인 항목(unresolved)에 대한 사용자 답을 기록하고 목록에서 뺌")
     command.add_argument("plan")
     command.add_argument("--index", type=int, required=True)

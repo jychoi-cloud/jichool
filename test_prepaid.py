@@ -4,6 +4,7 @@
 # ///
 """실행: uv run test_prepaid.py  (네트워크 없음, 가상 사업·가상 카드·가상 통장)"""
 import csv
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -223,6 +224,88 @@ def check_sheet_memos():
     print("시트: 안내 문단 건너뛰고 머리글 찾기·통장 금액 열·열 글자 지정, 날짜·금액 1:1 적요 그대로, 나눠 적은 줄·없는 줄 질문 통과")
 
 
+def check_attachments_and_trips():
+    folder = Path(tempfile.mkdtemp())
+    xls = folder / "예금거래내역서.xls"
+    xls.write_bytes(b"fake xls bytes")
+    entry = ex.file_entry(xls)
+    assert entry["bytes"] == len(xls.read_bytes()) and len(entry["sha256"]) == 64
+    for bad in ("메모.txt", "가짜.pdf"):
+        (folder / bad).write_bytes(b"not a pdf")
+        try:
+            ex.file_entry(folder / bad)
+            raise AssertionError(bad)
+        except ex.ExpenseError:
+            pass
+    sent = []
+    class Capture:
+        def open(self, request, timeout):
+            sent.append(request)
+            return io.BytesIO(b'{"resultCode":0,"resultData":{"list":[{"fileId":"F1"}]}}')
+    client = ex.Client({"token": "T", "signKey": "K", "erp": {"companyCode": "1000"}, "uc": {}})
+    client.opener = Capture()
+    assert client.post("/ecm/ecm001A01", {"moduleGbn": "EAP"}, pdf=xls)["list"][0]["fileId"] == "F1"
+    assert b"Content-Type: application/vnd.ms-excel" in sent[0].data and "예금거래내역서.xls".encode() in sent[0].data
+
+    plan = plan_with([card("20261102", "항공", 1000, 1), card("20261106", "비자", 200, 2), card("20261110", "카페", 50, 3)])
+    memos = ["가_11월 베트남 출장 항공권 (가, 나)", "가_11월 인도네시아 출장 비자 (나)", "가_사무실 다과"]
+    for item, memo in zip(plan["rows"], memos):
+        item["expense"]["rmkDc"] = memo
+    trips = pp.trip_mentions(plan)
+    assert [(t["place"], t["rows"]) for t in trips] == [("베트남", [1]), ("인도네시아", [2])]
+    class Search:
+        def post(self, path, params):
+            assert path == "/eap/eap110A46" and params["sTitle"] == "출장"
+            rows = [{"DOC_ID": 1, "FORM_ID": 1199, "DOC_TITLE": "[다른사업] 인도네시아 11월 출장 신청서", "REP_DT": "2026-10-20"},
+                    {"DOC_ID": 2, "FORM_ID": 1199, "DOC_TITLE": "해외 출장 계획서(11.15 - 11.21 인도네시아)", "REP_DT": "2026-10-27"},
+                    {"DOC_ID": 3, "FORM_ID": 1199, "DOC_TITLE": "해외 출장 계획서(10.18 - 10.23 인도네시아)", "REP_DT": "2026-10-06"},
+                    {"DOC_ID": 4, "FORM_ID": 1210, "DOC_TITLE": "11월 인도네시아 출장 숙박비", "REP_DT": "2026-11-02"},
+                    {"DOC_ID": 5, "FORM_ID": 1199, "DOC_TITLE": "해외 출장 계획서(11.24 - 11.27 베트남)", "REP_DT": "2026-11-13"}]
+            return {"list": rows}
+    found = pp.trip_candidates(Search(), trips, "2026-11")
+    assert [c["docId"] for c in found[0]["candidates"]] == [5]
+    assert [c["docId"] for c in found[1]["candidates"]] == [2, 3, 1]              # 같은 달 → 다른 달 → 다른 사업 표시
+    print("첨부: 엑셀·한글 등 형식 확인·가짜 PDF 차단·업로드 형식, 출장: 적요에서 장소 찾기·출장계획서(1199) 후보 순서 통과")
+
+
+def check_company_rules():
+    memos = ["가_11월 베트남 출장 항공권 (가나다, 라마바)",            # 1 직원만 → 여비교통비
+             "가_11월 베트남 출장 항공권 (외부기관 홍길동)",           # 2 외부인 → 사업활동비
+             "가_11월 베트남 출장 렌트카 편도 (외부A 김일, 외부B 이이)",  # 3 → 사업활동비
+             "가_11월 베트남 출장_대관비 (재결제)",                    # 4 대관비 → 사업활동비
+             "가_11월 인도네시아 출장 렌트카",                         # 5 누구인지 모름 → 질문
+             "가_11월 베트남 출장 항공권 (가나다, 외부기관 홍길동)",   # 6 외부인 1명이라도 → 사업활동비
+             "가_11월 베트남 출장_숙소비 (재결제)_가나다 외 전체 (3급, 단가 50% 추가 적용)",  # 7 → 질문
+             "가_11월 인도네시아 출장 오찬 회의비 식대 (외부 1인, MYSC 2인)",   # 8 외부인 회의 식대 → 회의비
+             "가_11월 베트남 출장 여행자보험 (MYSC 3인)",              # 9 직원만 → 여비교통비
+             "가_외부 미팅 음료 (외부사 1인, MYSC 1인)",               # 10 → 회의비
+             "가_홍보 홈페이지 유지비"]                                # 11 기타지급수수료 → 건드리지 않음
+    plan = plan_with([card("20261102", f"가맹{i}", 1000 + i, i) for i in range(1, len(memos) + 1)])
+    start = ["0708", "0708", "0708", "0708", "0708", "0708", "0708", "0707", "0708", "0707", "0704"]
+    for item, memo, code in zip(plan["rows"], memos, start):
+        item["expense"].update(rmkDc=memo, cashCd=code, issDt="20261102", payDt="20261130", empCd="E1",
+                               vatAm=0, supAm=item["expense"]["sumAm"])
+    plan["source"].update(cashTypes=[{"typeCd": "0704", "typeNm": "기타지급수수료"}, {"typeCd": "0707", "typeNm": "사업활동비"},
+                                     {"typeCd": "0708", "typeNm": "여비교통비"}, {"typeCd": "0711", "typeNm": "회의비"}],
+                          dateRules={"syscfg": []}, accountingDate="20261130")
+    changed, questions = pp.apply_company_rules(plan)
+    assert [q.split("행")[0] for q in questions] == ["5", "7"], questions
+    assert [i["expense"]["cashCd"] for i in plan["rows"]] == [
+        "0708", "0707", "0707", "0707", "0708", "0707", "0708", "0711", "0708", "0711", "0704"], [i["expense"]["cashCd"] for i in plan["rows"]]
+    assert all(q in plan["unresolved"] for q in questions)
+    print("회사 기준: 외부인 1명이라도 → 사업활동비(회의 식대·음료는 회의비), 대관비 → 사업활동비, 직원만 → 여비교통비, 대상 모르면 질문 통과")
+
+def check_budget_dept():
+    old = {"head": {"docTitle": "a"}, "detail": [{"deptCd": "0013", "deptNm": "x"}]}
+    new = {"head": {"docTitle": "b"}, "detail": [{"deptCd": "0092", "deptNm": "CIC 2"}] * 3 + [{"deptCd": "0013", "deptNm": "x"}]}
+    group = {"pjtCd": "PP1", "pjtNm": "P", "documents": [old, new]}
+    plan = {"head": {"pjtCd": ""}, "rows": [{"expense": {"deptCd": "0013"}, "proposed": {}} for _ in range(2)]}
+    dept = pp.apply_budget_dept(plan, group)
+    assert dept["deptCd"] == "0092" and plan["head"]["pjtCd"] == "PP1"
+    assert all(item["expense"]["deptCd"] == "0092" and item["expense"]["deptNm"] == "CIC 2" for item in plan["rows"])
+    assert pp.budget_dept({"documents": [{"head": {}, "detail": []}]}) is None
+
+
 if __name__ == "__main__":
     check_title_and_dates()
     check_body_fields()
@@ -230,3 +313,6 @@ if __name__ == "__main__":
     check_proposals()
     check_cards_multi()
     check_sheet_memos()
+    check_attachments_and_trips()
+    check_company_rules()
+    check_budget_dept()
