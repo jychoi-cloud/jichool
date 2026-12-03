@@ -171,7 +171,8 @@ HEADER_OUT = re.compile(r"출금|찾으신|지급")
 HEADER_IN = re.compile(r"입금|맡기신")
 
 
-def table_from_file(path):
+def table_from_file(path, tab=""):
+    """첫 탭을 읽는다. tab을 주면 엑셀 파일에서 그 이름(일부)의 탭을 읽는다."""
     raw = Path(path).read_bytes()
     suffix = Path(path).suffix.lower()
     if raw.lstrip()[:1] == b"<" or raw[:20].lower().find(b"<html") >= 0:
@@ -183,7 +184,13 @@ def table_from_file(path):
         return [[str(sheet.cell_value(r, c)).strip() for c in range(sheet.ncols)] for r in range(sheet.nrows)]
     if suffix == ".xlsx" or raw[:2] == b"PK":
         import openpyxl
-        sheet = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True).worksheets[0]
+        book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        sheet = book.worksheets[0]
+        if tab:
+            found = [ws for ws in book.worksheets if ws.title == tab] or [ws for ws in book.worksheets if tab in ws.title]
+            if len(found) != 1:
+                raise ExpenseError(f"'{tab}' 탭을 하나로 찾지 못했습니다. 탭: {', '.join(ws.title for ws in book.worksheets)}")
+            sheet = found[0]
         return [["" if value is None else str(value).strip() for value in row] for row in sheet.iter_rows(values_only=True)]
     for encoding in ("utf-8-sig", "cp949"):
         try:
@@ -385,7 +392,7 @@ def people_in(memo):
 
 def person_kind(text):
     words = text.split()
-    if words and words[0].upper() == "MYSC":
+    if re.match(r"MYSC", text.strip(), re.I):          # 'MYSC 3인'·'MYSC2인'·'MYSC 이름'
         return "internal"
     if len(words) == 1 and re.fullmatch(r"[가-힣]{2,4}", words[0]):
         return "internal"
@@ -431,6 +438,10 @@ def apply_company_rules(plan):
             item["confirmedFields"] = sorted(set(item.get("confirmedFields", [])) | {"cashCd"})
             item["issues"] = ex.row_issues(row, plan["source"])
             changed.append({"row": n, "merchant": row["trNm"], "from": before, "to": target, "reason": reason})
+        elif target:
+            # 과거 값과 같아도 회사 기준으로 정해진 용도다. 과거 선택이 갈렸다는 확인 요청으로 막지 않는다.
+            item.setdefault("proposed", {})["cashCd"] = {"value": target, "source": reason}
+            item["confirmedFields"] = sorted(set(item.get("confirmedFields", [])) | {"cashCd"})
     plan["companyRules"] = {"changed": changed, "questions": questions}
     plan["unresolved"] = [u for u in plan.get("unresolved", []) if "(회사 기준)" not in u] + questions
     return changed, questions
@@ -802,14 +813,19 @@ def column_index(letter):
     return index - 1
 
 
-def read_budget_sheet(path, memo_column=""):
+def read_budget_sheet(path, memo_column="", tab=""):
     """사업비 관리 시트 사용내역(통장내역 기준). 머리글 이름으로 통장 거래일·통장 금액·상세 적요 열을 찾는다.
     memo_column(R 등)을 주면 적요는 그 열을 쓴다."""
-    table = table_from_file(path)
+    table = table_from_file(path, tab)
     for top, header in enumerate(table):
         # 머리글 위 안내 문단에도 같은 낱말이 있어 짧은 칸만 머리글로 본다.
-        flat = [re.sub(r"\s+", "", cell) if len(cell) <= 60 else "" for cell in header]
-        date = next((i for i, h in enumerate(flat) if "통장" in h and "거래일" in h), None)
+        # 머리글이 두 줄로 나뉜 시트(금액은 위 줄, 거래일·적요는 아래 줄)도 있어 바로 위 줄과 합쳐 본다.
+        above = table[top - 1] if top else []
+        width = max(len(header), len(above))
+        cells = [(above[i] if i < len(above) else "", header[i] if i < len(header) else "") for i in range(width)]
+        own = [re.sub(r"\s+", "", c) if len(c) <= 60 else "" for _, c in cells]        # 이 줄만
+        flat = [re.sub(r"\s+", "", "".join(c for c in pair if len(c) <= 60)) for pair in cells]
+        date = next((i for i, h in enumerate(own) if "통장" in h and "거래일" in h), None)  # 거래일은 데이터 바로 위 줄
         amount = next((i for i, h in enumerate(flat) if "통장에찍힌" in h), None)
         memo = next((i for i, h in enumerate(flat) if "상세적요" in h), None)
         if date is not None and amount is not None:
@@ -839,6 +855,16 @@ def apply_sheet_memos(plan, sheet):
     label = f"사업비 관리 시트 {sheet['memoColumn'] or '상세 적요'}열"
     used, applied, splits, missing = set(), [], [], []
     items = [(n, item) for n, item in enumerate(plan["rows"], 1) if not item.get("excluded")]
+
+    def record(n, item, match, note=""):
+        row = item["expense"]
+        row["rmkDc"] = match["memo"]
+        item["proposed"]["rmkDc"] = {"value": match["memo"], "source": f"{label} {match['line']}행" + (f" · {note}" if note else "")}
+        item["confirmedFields"] = sorted(set(item.get("confirmedFields", [])) | {"rmkDc"})
+        item["sheetMatch"] = {"line": match["line"], "memo": match["memo"], **({"note": note} if note else {})}
+        item["issues"] = ex.row_issues(row, plan["source"])
+        applied.append({"row": n, "line": match["line"], "memo": match["memo"], **({"note": note} if note else {})})
+
     for n, item in items:
         row = item["expense"]
         match = next((r for r in sheet["rows"] if r["line"] not in used and r["date"] == row["issDt"]
@@ -846,12 +872,17 @@ def apply_sheet_memos(plan, sheet):
         if match is None:
             continue
         used.add(match["line"])
-        row["rmkDc"] = match["memo"]
-        item["proposed"]["rmkDc"] = {"value": match["memo"], "source": f"{label} {match['line']}행"}
-        item["confirmedFields"] = sorted(set(item.get("confirmedFields", [])) | {"rmkDc"})
-        item["sheetMatch"] = {"line": match["line"], "memo": match["memo"]}
-        item["issues"] = ex.row_issues(row, plan["source"])
-        applied.append({"row": n, "line": match["line"], "memo": match["memo"]})
+        record(n, item, match)
+    # 같은 날이 없으면 7일 안의 같은 금액 한 줄(시트 거래일을 통장과 다르게 적은 경우). 날짜는 통장 그대로.
+    for n, item in items:
+        row = item["expense"]
+        if any(a["row"] == n for a in applied):
+            continue
+        near = [r for r in sheet["rows"] if r["line"] not in used and r["amount"] == row["sumAm"] and r["memo"]
+                and abs((dt.datetime.strptime(r["date"], "%Y%m%d") - dt.datetime.strptime(row["issDt"], "%Y%m%d")).days) <= 7]
+        if len(near) == 1:
+            used.add(near[0]["line"])
+            record(n, item, near[0], note=f"시트 거래일 {near[0]['date']}(통장 {row['issDt']})")
     done = {a["row"] for a in applied}
     for n, item in items:
         if n in done:
@@ -872,7 +903,7 @@ def apply_sheet_memos(plan, sheet):
 
 def sheet_command(args):
     plan = ex.read_private(args.plan)
-    result = apply_sheet_memos(plan, read_budget_sheet(args.sheet, args.column or ""))
+    result = apply_sheet_memos(plan, read_budget_sheet(args.sheet, args.column or "", args.tab or ""))
     rule_changes, rule_questions = apply_company_rules(plan)      # 적요가 바뀌었으니 용도 기준을 다시 적용
     ex.write_private(args.out, plan)
     long_memos = [a for a in result["applied"] if len(a["memo"]) > 80]
@@ -912,6 +943,7 @@ def main():
     command.add_argument("plan")
     command.add_argument("--sheet", required=True, help="사용내역(통장내역 기준) 탭 csv·xlsx")
     command.add_argument("--column", help="적요 열 글자(예: R). 생략하면 '상세 적요' 머리글")
+    command.add_argument("--tab", help="엑셀 파일의 탭 이름(일부). 생략하면 첫 탭")
     command.add_argument("--out", required=True)
     command.set_defaults(run=sheet_command)
     command = commands.add_parser("trips", help="적요의 출장을 찾아 출장계획서(1199) 참조문서 후보 조회 / --pick으로 선택")

@@ -306,6 +306,38 @@ def check_budget_dept():
     assert pp.budget_dept({"documents": [{"head": {}, "detail": []}]}) is None
 
 
+def check_two_row_header_and_near_date():
+    import openpyxl
+    folder = Path(tempfile.mkdtemp())
+    path = folder / "시트.xlsx"
+    book = openpyxl.Workbook()
+    book.active.title = "cashflow(사용내역 연동)"
+    sheet = book.create_sheet("사용내역(통장내역기준)")
+    for row in [["법인카드 사용 시 실제 입출금 거래일은 통장 기준", None, None, None],
+                [None, None, "통장에 찍힌 입/출금액", None],
+                ["No.", "[기준] 통장 실제 입출금 거래일", None, "상세 적요(지출결의 적요와 동일하게)"],
+                [1, "2026-11-03 00:00:00", 10200, "가_여행자보험_홍길동"],
+                [2, "2026-11-16", 4889, "가_택시비(MYSC2인)"]]:
+        sheet.append(row)
+    book.save(path)
+    read = pp.read_budget_sheet(path, "", "사용내역(통장")
+    assert [(r["date"], r["amount"], r["memo"]) for r in read["rows"]] == [
+        ("20261103", 10200, "가_여행자보험_홍길동"), ("20261116", 4889, "가_택시비(MYSC2인)")], read["rows"]
+    plan = {"rows": [{"expense": {"issDt": "20261105", "sumAm": 10200, "rmkDc": "", "trNm": "KCP"}, "proposed": {}},
+                     {"expense": {"issDt": "20261116", "sumAm": 4889, "rmkDc": "", "trNm": "Grab"}, "proposed": {}}],
+            "source": {"cashTypes": [], "dateRules": {"syscfg": []}, "accountingDate": "20261130"}}
+    original = ex.row_issues
+    ex.row_issues = lambda row, source: []
+    try:
+        result = pp.apply_sheet_memos(plan, read)
+    finally:
+        ex.row_issues = original
+    assert [a["row"] for a in result["applied"]] == [2, 1] and "통장 20261105" in result["applied"][1]["note"], result
+    assert plan["rows"][0]["expense"]["issDt"] == "20261105"          # 날짜는 통장 그대로
+    assert pp.person_kind("MYSC2인") == "internal" and pp.person_kind("MYSC 3인") == "internal"
+    print("시트: 두 줄 머리글·엑셀 탭 지정, 7일 안 같은 금액 한 줄 적요(날짜는 통장), 'MYSC2인' 직원 인식 통과")
+
+
 if __name__ == "__main__":
     check_title_and_dates()
     check_body_fields()
@@ -316,3 +348,4 @@ if __name__ == "__main__":
     check_attachments_and_trips()
     check_company_rules()
     check_budget_dept()
+    check_two_row_header_and_near_date()

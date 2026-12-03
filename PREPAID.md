@@ -55,8 +55,9 @@ uv run "$SKILL_DIR/prepaid.py" prepare --month 2026-11 --statement "<통장 파�
 
 사용자가 사업비 관리 시트 사용내역(통장내역 기준) 탭을 주면 **적요는 시트 상세 적요를 그대로** 넣는다(과거 문서 적요보다 우선). 통장 거래일·통장 금액 머리글로 열을 찾고, 결의 행과 날짜·금액이 1:1로 맞는 줄만 넣는다. 한 출금을 시트에서 여러 줄로 나눠 적었으면(`splits`) 어느 적요를 쓸지 묻는다.
 ```sh
-uv run "$SKILL_DIR/prepaid.py" sheet <plan> --sheet "<사용내역 csv·xlsx>" --column R --out <새 plan>
+uv run "$SKILL_DIR/prepaid.py" sheet <plan> --sheet "<사용내역 csv·xlsx>" [--tab "사용내역(통장내역기준"] [--column R] --out <새 plan>
 ```
+엑셀이면 `--tab`으로 탭을 고른다(이름 일부). 머리글이 두 줄로 나뉜 시트(금액은 위 줄, 거래일·적요는 아래 줄)도 읽는다. 같은 날짜가 없으면 7일 안의 같은 금액 한 줄을 쓰고(날짜는 통장 그대로) 결과에 `note`로 남긴다.
 `askGroups`가 가맹점별로 묶여 있다. 같은 가맹점(Grab 여러 건 등)은 **한 줄**로 묻는다.
 
 | 상황 | 할 일 |
