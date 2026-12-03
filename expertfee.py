@@ -183,7 +183,7 @@ def to_jpeg(source, target):
 
 
 def document_kinds(path):
-    """파일 이름에 들어 있는 서류 종류를 모두 돌려준다. '신분증, 통장사본_갈민정.pdf'는 신분증·통장 둘 다."""
+    """파일 이름에 들어 있는 서류 종류를 모두 돌려준다. '신분증, 통장사본_갈바다.pdf'는 신분증·통장 둘 다."""
     text = path.stem.lower()
     kinds = [kind for kind, words in DOC_KEYWORDS.items() if any(word.lower() in text for word in words)]
     if not kinds:
@@ -227,7 +227,7 @@ def scan_folders(folders, names=(), aliases=None):
         files.extend(path for path in candidates if path.is_file() and path.suffix.lower() in SCAN_SUFFIXES
                      and not path.name.startswith("."))
     people, unassigned = {}, []
-    aliases = dict(aliases or {})   # 영문 파일명 → 한글 이름 (예: "Minjung Kal" → "갈민정")
+    aliases = dict(aliases or {})   # 영문 파일명 → 한글 이름 (예: "Bada Gal" → "갈바다")
     known = list(names) + list(aliases.values())
     for path in files:
         kinds = document_kinds(path)
@@ -433,7 +433,7 @@ def build_plan(spec, workdir):
         elif documents.get("confirmation"):
             warnings.append(f"{label}: 비용지급확인서에 글자 층이 없어 AI가 읽은 값으로만 대조합니다.")
         if payee.get("holder") and payee.get("name") and payee["holder"].replace(" ", "") != payee["name"].replace(" ", ""):
-            # 영문 예금주(HONG JOONKEE ↔ 홍준기)처럼 같은 사람일 수 있다. 사람이 확인하면 통과.
+            # 영문 예금주(HONG MARU ↔ 홍마루)처럼 같은 사람일 수 있다. 사람이 확인하면 통과.
             if payee.get("holderConfirmed"):
                 warnings.append(f"{label}: 거래처·예금주는 통장 이름 '{payee['holder']}', 적요는 '{payee['name']}'로 올립니다.")
             else:
@@ -469,7 +469,7 @@ def build_plan(spec, workdir):
     if not spec.get("projectConfirmed"):
         issues.append("프로젝트를 사용자에게 확인받은 뒤 projectConfirmed: true로 표시하세요.")
     if funding == "project" and not spec.get("projectAccount"):
-        issues.append("사업 전용 계좌 표기(projectAccount)가 필요합니다. 과거 1212 제목과 같은 표기로. 예: '국민 2026핀테크 236243', '신한 25 중서원 130549 계좌'")
+        issues.append("사업 전용 계좌 표기(projectAccount)가 필요합니다. 과거 1212 제목과 같은 표기로. 예: '국민 2026핀테크 123456', '신한 25 중서원 654321 계좌'")
     notes = spec.get("notes") or ([OPERATING_NOTE.format(program=spec.get("program"))] if funding == "operating" else ["-"])
     withdraw = spec.get("withdraw") or (["국민 운영비 계좌"] if funding == "operating" else [spec.get("projectAccount") or ""])
     plan = {
@@ -960,7 +960,7 @@ def main():
     command = commands.add_parser("scan", help="흩어진 증빙 파일을 사람별·서류별로 묶기 (네트워크 없음)")
     command.add_argument("folder", nargs="+", help="폴더(하위 폴더 포함) 또는 파일. 여러 개 가능")
     command.add_argument("--name", action="append", help="지급 대상 이름을 알면 반복해서 지정 (이름 판단이 정확해짐)")
-    command.add_argument("--alias", action="append", help="영문 파일명 연결. 예: \"Minjung Kal=갈민정\"")
+    command.add_argument("--alias", action="append", help="영문 파일명 연결. 예: \"Bada Gal=갈바다\"")
     command.add_argument("--out", help="묶음 결과 저장 파일 (init에 씀)")
     command.set_defaults(run=scan_command)
     command = commands.add_parser("init", help="scan 결과로 spec 뼈대 만들기")
