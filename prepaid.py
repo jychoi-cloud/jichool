@@ -926,6 +926,36 @@ def confirm(args):
     print(json.dumps({"confirmed": message, "remaining": unresolved}, ensure_ascii=False, indent=2))
 
 
+CARD_FIELDS = ("cardDt", "sunginNb", "vatGroupDc", "cardCd", "cardNm", "cardTrCd", "cardFg", "trCd", "regNb",
+               "orgCardSumAm", "orgCardVatAm", "orgCardSupAm")
+
+
+def add_row(args):
+    """카드 승인에 없는 통장 입출금(계좌 이체로 받은 환불 등)을 행으로 넣는다.
+    재경팀은 선급비용 상계를 통장 거래내역 기준으로 본다(취소·환불 포함). 통장 파일에서 같은 날짜·금액을 찾아야만 넣는다."""
+    plan = ex.read_private(args.plan)
+    if str(plan["source"]["form"]["formId"]) != "1216" or not plan.get("rows"):
+        raise ExpenseError("선급비용(1216) 검토안에만 넣을 수 있습니다.")
+    when, amount = ex.date_value(args.date), int(args.amount)
+    bank = plan.get("bankStatement") or {}
+    if not bank.get("file"):
+        raise ExpenseError("통장 거래내역으로 만든 검토안이 아닙니다.")
+    statement = read_bank_statement(bank["file"])
+    side = "in" if amount < 0 else "out"
+    if not any(row["date"] == when and row[side] == abs(amount) for row in statement["rows"]):
+        raise ExpenseError(f"통장 거래내역에 {when} {'입금' if amount < 0 else '출금'} {abs(amount):,}원이 없습니다.")
+    template = plan["rows"][0]["expense"]
+    row = {**template, **{field: "" for field in CARD_FIELDS}, "cardSq": 0, "issSq": 0,
+           "issDt": when, "sumAm": amount, "supAm": amount, "vatAm": 0, "trNm": args.vendor,
+           "cashCd": args.purpose, "cashNm": "", "rmkDc": args.memo.strip(), "fileInfoList": [], "linkKey": ""}
+    if args.project:
+        row.update(pjtCd=args.project, pjtNm="")
+    plan.setdefault("extraRows", []).append({"expense": row, "reason": args.reason, "source": "통장 거래내역"})
+    ex.write_private(args.out, plan)
+    print(json.dumps({"added": {k: row[k] for k in ("issDt", "sumAm", "cashCd", "rmkDc", "trNm", "pjtCd", "deptCd", "attrCd")},
+                      "extraRows": len(plan["extraRows"])}, ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="선급비용 상계(사업용 체크카드 1216) 검토안. 저장은 expense.py check·draft.")
     commands = parser.add_subparsers(required=True)
@@ -961,6 +991,17 @@ def main():
     command.add_argument("--reason", required=True)
     command.add_argument("--out", required=True)
     command.set_defaults(run=confirm)
+    command = commands.add_parser("add-row", help="카드 승인에 없는 통장 입출금(이체 환불 등)을 행으로 추가. 금액은 환불이면 음수")
+    command.add_argument("plan")
+    command.add_argument("--date", required=True)
+    command.add_argument("--amount", required=True, help="원. 환불·입금은 음수")
+    command.add_argument("--purpose", required=True, help="용도 코드")
+    command.add_argument("--memo", required=True)
+    command.add_argument("--vendor", required=True, help="거래처 표시(통장 내용)")
+    command.add_argument("--project", default="", help="생략하면 다른 행과 같음")
+    command.add_argument("--reason", required=True, help="추가 근거(재경팀 요청 등)")
+    command.add_argument("--out", required=True)
+    command.set_defaults(run=add_row)
     args = parser.parse_args()
     try:
         args.run(args)

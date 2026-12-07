@@ -1109,6 +1109,12 @@ def preflight(client, plan):
         item["issues"] = row_issues(row, snapshot)
         problems.extend(f"{index}행: {message}" for message in item["issues"])
         rows.append(row)
+    for index, item in enumerate(plan.get("extraRows") or [], 1):
+        # 카드 승인에 없는 통장 입출금(계좌 이체 환불 등). 선급비용(1216)만, 사용자 확인 후 추가한다.
+        row = item["expense"]
+        if str(snapshot["form"]["formId"]) != "1216" or row.get("cardDt") or row.get("cardSq"):
+            raise ExpenseError("카드 외 행은 선급비용(1216) 통장 기준 행만 넣을 수 있습니다.")
+        problems.extend(f"추가 {index}행: {message}" for message in row_issues(row, snapshot))
     problems.extend(json.dumps(question, ensure_ascii=False) for question in inspect_plan(plan)["questions"]
                     if question["kind"] not in ("field", "confirmation"))
     if not rows and not any(item.get("alreadySaved") for item in plan["rows"]):
@@ -1255,7 +1261,7 @@ def verify_native_links(contents, rows):
             raise ExpenseError("원본 그룹웨어 밖의 증빙 링크입니다.")
         values = urllib.parse.parse_qs(href.split("?", 1)[1])
         links.append(tuple(values.get(key, [""])[0] for key in ("coCd", "issDt", "issSq")))
-    expected = [(str(row["coCd"]), row["cardDt"], str(row["cardSq"])) for row in rows]
+    expected = [(str(row["coCd"]), row["cardDt"], str(row["cardSq"])) for row in rows if row.get("cardDt")]
     if sorted(links) != sorted(expected):
         raise ExpenseError("전자결재 본문의 영수증 링크가 원본 거래와 일치하지 않습니다.")
 
@@ -1328,12 +1334,22 @@ def verify_saved(client, journal):
     if str(expected["head"]["coCd"]) != str(client.erp["companyCode"]) or str(expected["head"]["empCd"]) != str(client.erp["userCode"]):
         raise ExpenseError("다른 사용자 작업 기록입니다.")
     saved = client.document(journal["linkKey"])
-    if str(saved["head"]["approState"]) != "5" or len(saved["detail"]) != len(expected["rows"]):
+    extras = list(expected.get("extraRows") or [])
+    if str(saved["head"]["approState"]) != "5" or len(saved["detail"]) != len(expected["rows"]) + len(extras):
         raise ExpenseError(f"ERP 상태={saved['head']['approState']}, 행 수={len(saved['detail'])}. 임시보관 상태 5와 원래 행 수가 필요합니다.")
     for field in ("isuDt", "docTitle", "empCd", "deptCd", "divCd"):
         if str(saved["head"].get(field) or "") != str(expected["head"].get(field) or ""):
             raise ExpenseError("저장한 문서의 기본 정보가 검토안과 다릅니다: " + field)
-    actual = {(row["cardDt"], str(row["cardSq"])): row for row in saved["detail"]}
+    actual = {(row["cardDt"], str(row["cardSq"])): row for row in saved["detail"] if row.get("cardDt")}
+    loose = [row for row in saved["detail"] if not row.get("cardDt")]
+    for item in extras:
+        row = item["expense"]
+        same = [loaded for loaded in loose if won(loaded.get("sumAm")) == won(row["sumAm"])
+                and all(str(loaded.get(field) or "") == str(row.get(field) or "")
+                        for field in ("issDt", "payDt", "cashCd", "rmkDc", "pjtCd", "deptCd", "attrCd"))]
+        if not same:
+            raise ExpenseError("저장한 카드 외 행(통장 기준)이 검토안과 다릅니다.")
+        loose.remove(same[0])
     for item in expected["rows"]:
         row = item["expense"]
         loaded = actual.get((row["cardDt"], str(row["cardSq"])))
@@ -1472,7 +1488,8 @@ def continue_draft(client, journal, journal_path):
         allowed_depts = {str(client.erp["deptCode"])} | ({str(budget["deptCd"])} if budget.get("deptCd") else set())
         if sorted((row["cardDt"], str(row["cardSq"])) for row in rows) != sorted((item["expense"]["cardDt"], str(item["expense"]["cardSq"])) for item in plan["rows"]):
             raise ExpenseError("재개 대상 거래 구성이 변경됐습니다.")
-        if any(row.get("bankCd") or row.get("baNb") or row.get("carCd") or str(row["empCd"]) != str(client.erp["userCode"]) or str(row["deptCd"]) not in allowed_depts for row in rows):
+        extras = [item["expense"] for item in plan.get("extraRows") or []]
+        if any(row.get("bankCd") or row.get("baNb") or row.get("carCd") or str(row["empCd"]) != str(client.erp["userCode"]) or str(row["deptCd"]) not in allowed_depts for row in rows + extras):
             raise ExpenseError("본인·현재 부서의 계좌·차량 정보가 없는 카드 거래만 지원합니다.")
         by_key = {(row["cardDt"], str(row["cardSq"])): row for row in rows}
         for item in plan["rows"]:
@@ -1514,7 +1531,7 @@ def continue_draft(client, journal, journal_path):
         save("link_saved")
     head = {**plan["head"], "linkKey": journal["linkKey"], "approKey": journal["approKey"], "frDt": plan["source"]["gisu"]["frDt"]}
     detail = [{**item["expense"], "linkKey": journal["linkKey"], "lnSq": index, "divCd": head["divCd"]}
-              for index, item in enumerate(plan["rows"], 1)]
+              for index, item in enumerate(list(plan["rows"]) + list(plan.get("extraRows") or []), 1)]
     if journal["status"] == "link_saved":
         duplicates = client.post(API + "0ap00020", {"linkKey": journal["linkKey"]})
         if any(item["approKey"] != journal["approKey"] for item in duplicates):

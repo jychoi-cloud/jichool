@@ -338,6 +338,40 @@ def check_two_row_header_and_near_date():
     print("시트: 두 줄 머리글·엑셀 탭 지정, 7일 안 같은 금액 한 줄 적요(날짜는 통장), 'MYSC2인' 직원 인식 통과")
 
 
+def check_add_row():
+    # 카드 승인에 없는 계좌 이체 환불도 통장 기준이면 행으로 넣는다(재경팀 반려 사례)
+    import types
+    folder = Path(tempfile.mkdtemp())
+    path = folder / "통장.csv"
+    path.write_text("거래내역조회\n계좌번호,100-000-123456\n조회기간,2026.11.01 ~ 2026.11.30\n\n"
+                    "거래일자,시간,적요,출금(원),입금(원),내용,잔액(원)\n"
+                    "2026-11-03,17:55:29,체크,\"17,670\",0,가게A,1\n"
+                    "2026-11-14,18:15:01,FB이체,0,\"614,700\",항공사,1\n", encoding="cp949")
+    plan = plan_with([card("20261103", "가게A", 17670, 1)])
+    plan["bankStatement"] = {"file": str(path)}
+    plan["source"]["form"] = {"formId": "1216"}
+    plan["rows"][0]["expense"].update(attrCd="8", pjtCd="PX", deptCd="D1")
+    source = folder / "a.plan.json"
+    ex.write_private(source, plan)
+    out = folder / "b.plan.json"
+    args = types.SimpleNamespace(plan=str(source), date="2026-11-14", amount="-614700", purpose="0708",
+                                 memo="항공권 수수료 제외 환불", vendor="항공사", project="", reason="반려 사유", out=str(out))
+    pp.add_row(args)
+    row = ex.read_private(out)["extraRows"][0]["expense"]
+    assert row["sumAm"] == -614700 and row["vatAm"] == 0 and row["cardDt"] == "" and row["cardSq"] == 0
+    assert row["attrCd"] == plan["rows"][0]["expense"]["attrCd"] and row["pjtCd"] == plan["rows"][0]["expense"]["pjtCd"]
+    # 통장에 없는 금액은 거부
+    args.amount, args.out = "-1000", str(folder / "c.plan.json")
+    try:
+        pp.add_row(args)
+        raise AssertionError("통장에 없는 행이 들어감")
+    except ex.ExpenseError:
+        pass
+    # 본문 영수증 링크는 카드 행만 대상
+    ex.verify_native_links("", [{"coCd": "1000", "cardDt": "", "cardSq": 0}])
+    print("통장 기준 카드 외 행 추가 통과")
+
+
 if __name__ == "__main__":
     check_title_and_dates()
     check_body_fields()
@@ -349,3 +383,4 @@ if __name__ == "__main__":
     check_company_rules()
     check_budget_dept()
     check_two_row_header_and_near_date()
+    check_add_row()
