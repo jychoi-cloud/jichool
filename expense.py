@@ -1237,7 +1237,9 @@ def native_contents(initial, uc, plan, today):
     native = plan.get("native") or {}
     fields = native.get("fields") or {}
     hook = (lambda body: fill_labeled_cells(body, fields)) if fields else None
-    contents = render_native(initial, uc, plan["head"]["docTitle"], today, body_hook=hook, wrap=native.get("wrap", True))
+    # 그룹웨어 화면으로 만든 1211 문서는 본문에 결재란 머리 없이 '기본정보'부터 시작한다.
+    # 머리를 넣으면 편집 화면에 결재란이 한 번 더 보여 사용자가 오류로 본다(2026-12 실무 확인).
+    contents = render_native(initial, uc, plan["head"]["docTitle"], today, body_hook=hook, wrap=native.get("wrap", False))
     if any(html.escape(str(value).split("\n")[0]) not in contents for value in fields.values()):
         raise ExpenseError("전자결재 본문 하단에 검토안 값이 반영되지 않았습니다.")
     return contents
