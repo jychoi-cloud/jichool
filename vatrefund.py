@@ -73,7 +73,9 @@ def usage_rows(master, month):
         rows = list(tabs[0].iter_rows(values_only=True))
     finally:
         book.close()   # 읽기 전용 모드는 파일을 열어 둔다(Windows에서 잠김)
-    header = [str(v or "").replace("\n", " ") for v in rows[2]]
+    # 머리글이 한 줄(3행)인 시트도, 2·3행에 나뉜 시트도 있다. 3행 글자가 있으면 3행, 없으면 2행.
+    header = [str(low or high or "").replace("\n", " ").strip()
+              for high, low in zip(rows[1], rows[2])]
     index = []
     for _, words in USAGE_COLUMNS:
         found = [i for i, text in enumerate(header) if text.startswith(words) or words in text]
@@ -85,17 +87,31 @@ def usage_rows(master, month):
     year, mon = (int(x) for x in month.split("-"))
     picked = []
     for row in rows[3:]:
-        when = row[index[1]]
-        if isinstance(when, dt.datetime) and (when.year, when.month) == (year, mon):
+        if in_month(row[index[1]], year, mon):
             values = [row[i] for i in index]
             no = values[0]
             values[0] = int(no) if isinstance(no, float) and no.is_integer() else no
-            if "부가세 환급" in str(values[13] or "") and not str(values[12] or "").strip():
-                values[12] = REFUND_PAYEE   # 사용자 요청: 부가세 환입 입금 행의 지급처는 회사명
+            if "부가세 환급" in str(values[13] or ""):
+                values[12] = REFUND_PAYEE   # 사용자 요청: 부가세 환입 거래의 지급처는 회사명
             picked.append(values)
     if not picked:
         raise ExpenseError(f"{month} 통장 거래 행이 없습니다.")
     return picked
+
+
+def in_month(value, year, mon):
+    """통장 거래일: 날짜 값이거나 '2026.11.12\n 15:49:26'·'2026-11-12' 같은 글자."""
+    if isinstance(value, dt.datetime):
+        return (value.year, value.month) == (year, mon)
+    found = re.match(r"\s*(\d{4})[.\-/](\d{1,2})[.\-/]", str(value or ""))
+    return bool(found) and (int(found[1]), int(found[2])) == (year, mon)
+
+
+def short_date(value):
+    if isinstance(value, dt.datetime):
+        return value.strftime("%m/%d")
+    found = re.match(r"\s*\d{4}[.\-/](\d{1,2})[.\-/](\d{1,2})", str(value))
+    return f"{int(found[1]):02d}/{int(found[2]):02d}"
 
 
 def text_is(text, word):
@@ -115,8 +131,10 @@ def build_sheet(master, template, month, out, program=None):
     header = next(r for r in range(1, 15) if str(ws.cell(r, 1).value or "").strip() == "No.")
     first = header + 1
     total = next(r for r in range(first, ws.max_row + 1) if str(ws.cell(r, 1).value or "").strip() == "합계")
-    remerge = []
+    remerge, footer = [], []
     for merged in list(ws.merged_cells.ranges):
+        if merged.min_row in (total, total + 1) and merged.max_col <= 14:   # 합계·총계 행 칸 합침은 새 위치로 옮긴다
+            footer.append((merged.min_row - total, merged.min_col, merged.max_col))
         if merged.max_col > 14 or merged.min_row >= first:
             ws.unmerge_cells(str(merged))
             if merged.min_row < first and merged.min_col <= 14 and (merged.max_row > merged.min_row or merged.min_col < 14):
@@ -153,13 +171,15 @@ def build_sheet(master, template, month, out, program=None):
     ws.cell(grand_row, 1).value = "총계"
     ws[f"L{grand_row}"] = f"=L{sum_row}-J{sum_row}"
     ws[f"M{grand_row}"] = "* [매입부가세-취소매입부가세]"
+    for offset, left, right in footer:
+        ws.merge_cells(start_row=sum_row + offset, start_column=left, end_row=sum_row + offset, end_column=right)
     for letter in MONEY_COLUMNS:
         for r in range(first, grand_row + 1):
             ws[f"{letter}{r}"].number_format = MONEY_FORMAT
     book.save(out)
     vat = sum(won(v[11] or 0) for v in data) - sum(won(v[9] or 0) for v in data)
     return {"file": str(out), "rows": len(data), "total": vat,
-            "vatRows": [{"No.": v[0], "날짜": v[1].strftime("%m/%d"), "지급처": v[12], "매입부가세": won(v[11])}
+            "vatRows": [{"No.": v[0], "날짜": short_date(v[1]), "지급처": v[12], "매입부가세": won(v[11])}
                         for v in data if won(v[11] or 0)]}
 
 
