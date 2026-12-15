@@ -236,12 +236,13 @@ uv run expense.py inspect <plan>                 # 질문 확인, 이후 edit·e
 `vatrefund.py`는 매월 전월 매입부가세를 국민 운영비 계좌에서 사업비 계좌로 돌려주는 1212 지출결의를 만듭니다. 계정·증빙·프로젝트·예산부서·수취 계좌·거래처는 지난달 승인 문서(`--precedent`)의 값만 쓰고, 금액·월·날짜·첨부만 바꿉니다. 금액은 첨부한 부가세 환입 내역 엑셀의 총계(매입부가세 L열 − 반환 매입부가세 J열)와 같아야 합니다.
 
 ```sh
+uv run vatrefund.py sheet --master "사업비 관리 시트.xlsx" --template "지난달 첨부.xlsx" --month 2026-11 --out "이번달 첨부.xlsx"
 uv run vatrefund.py prepare --precedent MYSC-2026-0000 --month 2026-11 --amount 12099 \
   --attach "부가세 환입 내역.xlsx" --withdraw "<지난 문서와 같은 출금계좌 표기>" --out ~/.config/mysc-expense/state/vat.plan.json
 uv run vatrefund.py draft ~/.config/mysc-expense/state/vat.plan.json   # 임시보관 후 재조회 확인
 ```
 
-`uv run test_vatrefund.py`는 제목 월 바꾸기와 첨부 총계 계산을 검증합니다.
+`sheet`는 사업비 관리 시트 '사용내역' 탭에서 통장 거래일이 그 달인 행을 지난달 첨부 양식으로 옮깁니다. 지출결의서 번호 열은 빼고, 금액 열은 천 단위 쉼표(`#,##0`)로 표시합니다. `uv run test_vatrefund.py`는 제목 월 바꾸기, 첨부 만들기·총계 계산을 검증합니다.
 
 ## 그룹웨어 조회 API (`amaranth.py`)
 

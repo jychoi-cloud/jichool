@@ -40,7 +40,47 @@ def check_sheet_total():
         assert vr.sheet_total(path) == (990 + 7245 + 3864 - 100, 4)
 
 
+def check_build_sheet():
+    import datetime as dt
+    master = openpyxl.Workbook()
+    ws = master.active
+    ws.title = "사용내역(통장내역기준)"
+    ws.append(["안내"])
+    ws.append(["<입금합계>"])
+    ws.append(["작성자", "No.", "거래일시", "[기준]\n통장 실제 입출금 거래일", "해당주차", "지출구분", "비목", "세목",
+               "세세목\n(있을 시에만)", "cashflow항목", "통장잔액", "통장에 찍힌\n입/출금액", "입금액\n(사업비)",
+               "(결제액 반환시)\n매입부가세 반환(공급가액정산인 경우)", "사업비 사용액 \n(공급가액)",
+               "매입부가세\n(공급가액정산인 경우)", "지급처", "상세 적요", "카드끝 4자리", "지출결의\n일자", "지출결의서 NO"])
+    ws.append(["가", 1.0, None, dt.datetime(2026, 10, 30), "", "법인카드", "a", "b", "c", "", 100, 1100, None, None, 1000, 100, "이전달", "x"])
+    ws.append(["가", 2.0, None, dt.datetime(2026, 11, 2), "", "법인카드", "a", "b", "c", "", 5000000, 3116100, None, None, 3116100, 0, "항공", "y", None, None, "MYSC-1"])
+    ws.append(["가", 3.0, None, dt.datetime(2026, 11, 12), "", "법인카드", "a", "b", "c", "", 4000000, 10890, None, 0, 9900, 990, "다날", "z"])
+    template = openpyxl.Workbook()
+    tw = template.active
+    tw["A1"], tw["A2"], tw["A3"] = "부가가치세 환급 내역", "1. 사업명: 테스트", "2. 기간 : 2026년 10월"
+    tw.merge_cells("A1:O1")
+    tw["A7"], tw["O6"] = "No.", "지출결의서번호"
+    tw["A8"], tw["O8"], tw["A9"], tw["A10"] = 1, "MYSC-0", "합계", "총계"
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        master.save(folder / "m.xlsx")
+        template.save(folder / "t.xlsx")
+        result = vr.build_sheet(folder / "m.xlsx", folder / "t.xlsx", "2026-11", folder / "o.xlsx")
+        assert result["rows"] == 2 and result["total"] == 990
+        out = openpyxl.load_workbook(folder / "o.xlsx").active
+        assert out.max_column == 14 and out["A3"].value == "2. 기간 : 2026년 11월"
+        assert out["A8"].value == 2 and out["H8"].value == 3116100 and out["H8"].number_format == "#,##0"
+        assert out["A10"].value == "합계" and out["L11"].value == "=L10-J10" and out["L11"].number_format == "#,##0"
+        assert "A1:N1" in {str(m) for m in out.merged_cells.ranges}
+        try:
+            vr.build_sheet(folder / "m.xlsx", folder / "t.xlsx", "2026-11", folder / "o.xlsx")
+        except ExpenseError:
+            pass
+        else:
+            raise AssertionError("기존 파일을 덮어썼습니다.")
+
+
 if __name__ == "__main__":
     check_retitle()
     check_sheet_total()
+    check_build_sheet()
     print("test_vatrefund OK")

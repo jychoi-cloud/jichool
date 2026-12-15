@@ -51,6 +51,120 @@ def sheet_total(path):
     return column("L") - column("J"), total_row - header - 1
 
 
+USAGE_TAB = "사용내역"
+# 사업비 관리 시트 '사용내역' 탭(3행 머리글) → 첨부 A~N열. 머리글 글자로 위치를 확인한다.
+USAGE_COLUMNS = (("No.", "No."), ("[기준]", "통장 실제"), ("지출구분", "지출구분"), ("비목", "비목"), ("세목", "세목"),
+                 ("세세목", "세세목"), ("통장잔액", "통장잔액"), ("통장에 찍힌", "통장에 찍힌"), ("입금액", "입금액"),
+                 ("(결제액 반환시)", "매입부가세 반환"), ("사업비 사용액", "사업비 사용액"), ("매입부가세", "매입부가세"),
+                 ("지급처", "지급처"), ("상세 적요", "상세 적요"))
+MONEY_COLUMNS = "GHIJKL"
+MONEY_FORMAT = "#,##0"   # 사용자 요청: 3116100이 아니라 3,116,100
+
+
+def usage_rows(master, month):
+    """사업비 관리 시트에서 통장 거래일(D열)이 그 달인 행을 첨부 14열 순서로 돌려준다."""
+    import openpyxl
+    book = openpyxl.load_workbook(master, data_only=True, read_only=True)
+    tabs = [ws for ws in book.worksheets if ws.title.startswith(USAGE_TAB)]
+    try:
+        if len(tabs) != 1:
+            raise ExpenseError("사업비 관리 시트에서 '사용내역' 탭을 하나로 찾지 못했습니다.")
+        rows = list(tabs[0].iter_rows(values_only=True))
+    finally:
+        book.close()   # 읽기 전용 모드는 파일을 열어 둔다(Windows에서 잠김)
+    header = [str(v or "").replace("\n", " ") for v in rows[2]]
+    index = []
+    for _, words in USAGE_COLUMNS:
+        found = [i for i, text in enumerate(header) if text.startswith(words) or words in text]
+        if words == "매입부가세":
+            found = [i for i in found if text_is(header[i], "매입부가세")]
+        if not found:
+            raise ExpenseError(f"사용내역 탭 머리글에서 '{words}' 열을 찾지 못했습니다.")
+        index.append(found[0])
+    year, mon = (int(x) for x in month.split("-"))
+    picked = []
+    for row in rows[3:]:
+        when = row[index[1]]
+        if isinstance(when, dt.datetime) and (when.year, when.month) == (year, mon):
+            values = [row[i] for i in index]
+            no = values[0]
+            values[0] = int(no) if isinstance(no, float) and no.is_integer() else no
+            picked.append(values)
+    if not picked:
+        raise ExpenseError(f"{month} 통장 거래 행이 없습니다.")
+    return picked
+
+
+def text_is(text, word):
+    return text.strip().startswith(word)
+
+
+def build_sheet(master, template, month, out, program=None):
+    """지난달 첨부 엑셀을 양식으로 그 달 부가세 환입 내역을 만든다. 지출결의서 번호 열은 넣지 않고 금액은 천 단위 쉼표."""
+    import copy
+    import openpyxl
+    out = Path(out)
+    if out.exists():
+        raise ExpenseError(f"이미 있는 파일입니다: {out.name}")
+    data = usage_rows(master, month)
+    book = openpyxl.load_workbook(template)
+    ws = book.active
+    header = next(r for r in range(1, 15) if str(ws.cell(r, 1).value or "").strip() == "No.")
+    first = header + 1
+    total = next(r for r in range(first, ws.max_row + 1) if str(ws.cell(r, 1).value or "").strip() == "합계")
+    remerge = []
+    for merged in list(ws.merged_cells.ranges):
+        if merged.max_col > 14 or merged.min_row >= first:
+            ws.unmerge_cells(str(merged))
+            if merged.min_row < first and merged.min_col <= 14 and (merged.max_row > merged.min_row or merged.min_col < 14):
+                remerge.append((merged.min_row, merged.min_col, merged.max_row, min(merged.max_col, 14)))
+    if ws.max_column > 14:   # O열 이후(지출결의서 번호 등)는 빼기
+        ws.delete_cols(15, ws.max_column - 14)
+    for top, left, bottom, right in remerge:
+        ws.merge_cells(start_row=top, start_column=left, end_row=bottom, end_column=right)
+    body = [copy.copy(ws.cell(first, c)._style) for c in range(1, 15)]
+    sums = [copy.copy(ws.cell(total, c)._style) for c in range(1, 15)]
+    grand = [copy.copy(ws.cell(total + 1, c)._style) for c in range(1, 15)]
+    for r in range(first, ws.max_row + 1):
+        for c in range(1, ws.max_column + 1):
+            ws.cell(r, c).value = None
+    for r in range(1, header):
+        cell = ws.cell(r, 1)
+        if str(cell.value or "").startswith("2. 기간"):
+            cell.value = f"2. 기간 : {month[:4]}년 {int(month[5:])}월"
+        if program and str(cell.value or "").startswith("1. 사업명"):
+            cell.value = f"1. 사업명: {program}"
+    for offset, values in enumerate(data):
+        for c, value in enumerate(values, 1):
+            cell = ws.cell(first + offset, c)
+            cell._style = copy.copy(body[c - 1])
+            cell.value = value
+    last = first + len(data) - 1
+    sum_row, grand_row = last + 1, last + 2
+    for c in range(1, 15):
+        ws.cell(sum_row, c)._style = copy.copy(sums[c - 1])
+        ws.cell(grand_row, c)._style = copy.copy(grand[c - 1])
+    ws.cell(sum_row, 1).value = "합계"
+    for letter in "IJKL":
+        ws[f"{letter}{sum_row}"] = f"=SUM({letter}{first}:{letter}{last})"
+    ws.cell(grand_row, 1).value = "총계"
+    ws[f"L{grand_row}"] = f"=L{sum_row}-J{sum_row}"
+    ws[f"M{grand_row}"] = "* [매입부가세-취소매입부가세]"
+    for letter in MONEY_COLUMNS:
+        for r in range(first, grand_row + 1):
+            ws[f"{letter}{r}"].number_format = MONEY_FORMAT
+    book.save(out)
+    vat = sum(won(v[11] or 0) for v in data) - sum(won(v[9] or 0) for v in data)
+    return {"file": str(out), "rows": len(data), "total": vat,
+            "vatRows": [{"No.": v[0], "날짜": v[1].strftime("%m/%d"), "지급처": v[12], "매입부가세": won(v[11])}
+                        for v in data if won(v[11] or 0)]}
+
+
+def sheet_command(args):
+    print(json.dumps(build_sheet(Path(args.master).expanduser(), Path(args.template).expanduser(), args.month,
+                                 Path(args.out).expanduser(), args.program), ensure_ascii=False, indent=2))
+
+
 def find_document(client, doc_no):
     today = tx.today_kst()
     since = (dt.datetime.strptime(today, "%Y%m%d") - dt.timedelta(days=366)).strftime("%Y%m%d")
@@ -213,6 +327,13 @@ def status(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("sheet", help="사업비 관리 시트로 그 달 부가세 환입 내역 첨부 엑셀 만들기 (네트워크 없음)")
+    command.add_argument("--master", required=True, help="사업비 관리 시트 xlsx")
+    command.add_argument("--template", required=True, help="지난달 첨부 엑셀 (양식)")
+    command.add_argument("--month", required=True, help="YYYY-MM")
+    command.add_argument("--program", help="사업명 바꾸기 (없으면 양식 그대로)")
+    command.add_argument("--out", required=True)
+    command.set_defaults(func=sheet_command)
     command = commands.add_parser("prepare", help="지난달 승인 문서를 본떠 검토안 만들기 (쓰기 없음)")
     command.add_argument("--precedent", required=True, help="본뜰 승인 문서번호 (예: MYSC-2026-5810)")
     command.add_argument("--month", required=True, help="환급 대상 월 YYYY-MM")
