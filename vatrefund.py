@@ -59,6 +59,7 @@ USAGE_COLUMNS = (("No.", "No."), ("[기준]", "통장 실제"), ("지출구분",
                  ("지급처", "지급처"), ("상세 적요", "상세 적요"))
 MONEY_COLUMNS = "GHIJKL"
 MONEY_FORMAT = "#,##0"   # 사용자 요청: 3116100이 아니라 3,116,100
+REFUND_PAYEE = "(주)엠와이소셜컴퍼니"
 
 
 def usage_rows(master, month):
@@ -89,6 +90,8 @@ def usage_rows(master, month):
             values = [row[i] for i in index]
             no = values[0]
             values[0] = int(no) if isinstance(no, float) and no.is_integer() else no
+            if "부가세 환급" in str(values[13] or "") and not str(values[12] or "").strip():
+                values[12] = REFUND_PAYEE   # 사용자 요청: 부가세 환입 입금 행의 지급처는 회사명
             picked.append(values)
     if not picked:
         raise ExpenseError(f"{month} 통장 거래 행이 없습니다.")

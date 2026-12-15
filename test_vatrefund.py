@@ -54,6 +54,8 @@ def check_build_sheet():
     ws.append(["가", 1.0, None, dt.datetime(2026, 10, 30), "", "법인카드", "a", "b", "c", "", 100, 1100, None, None, 1000, 100, "이전달", "x"])
     ws.append(["가", 2.0, None, dt.datetime(2026, 11, 2), "", "법인카드", "a", "b", "c", "", 5000000, 3116100, None, None, 3116100, 0, "항공", "y", None, None, "MYSC-1"])
     ws.append(["가", 3.0, None, dt.datetime(2026, 11, 12), "", "법인카드", "a", "b", "c", "", 4000000, 10890, None, 0, 9900, 990, "다날", "z"])
+    ws.append(["가", 4.0, None, dt.datetime(2026, 11, 19), "", None, None, None, None, "", 4000990, 990, 990, 0, None, None, None,
+               "자금이체_국민 운영비 계좌-> 신한 사업비계좌_부가세 환급(26년 10월)"])
     template = openpyxl.Workbook()
     tw = template.active
     tw["A1"], tw["A2"], tw["A3"] = "부가가치세 환급 내역", "1. 사업명: 테스트", "2. 기간 : 2026년 10월"
@@ -65,11 +67,12 @@ def check_build_sheet():
         master.save(folder / "m.xlsx")
         template.save(folder / "t.xlsx")
         result = vr.build_sheet(folder / "m.xlsx", folder / "t.xlsx", "2026-11", folder / "o.xlsx")
-        assert result["rows"] == 2 and result["total"] == 990
+        assert result["rows"] == 3 and result["total"] == 990
         out = openpyxl.load_workbook(folder / "o.xlsx").active
         assert out.max_column == 14 and out["A3"].value == "2. 기간 : 2026년 11월"
         assert out["A8"].value == 2 and out["H8"].value == 3116100 and out["H8"].number_format == "#,##0"
-        assert out["A10"].value == "합계" and out["L11"].value == "=L10-J10" and out["L11"].number_format == "#,##0"
+        assert out["M9"].value == "다날" and out["M10"].value == "(주)엠와이소셜컴퍼니"
+        assert out["A11"].value == "합계" and out["L12"].value == "=L11-J11" and out["L12"].number_format == "#,##0"
         assert "A1:N1" in {str(m) for m in out.merged_cells.ranges}
         try:
             vr.build_sheet(folder / "m.xlsx", folder / "t.xlsx", "2026-11", folder / "o.xlsx")
