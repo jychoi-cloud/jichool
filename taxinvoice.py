@@ -131,6 +131,43 @@ def parse_invoice(text):
             "supplier": supplier, "buyer": buyer, "receipt": marks.pop() if len(marks) == 1 else ""}
 
 
+def parse_web_invoice(text):
+    """통신사 청구 사이트에서 인쇄한 세금계산서(LG유플러스 등). 제목·칸 이름이 그림이라 글자에 없다.
+    등록번호 두 개, 작성일(YYYY MM DD), 품목 줄(MM DD 품목 공급가액 세액), 합계가 모두 읽히고
+    공급가액 + 세액 = 합계일 때만 받는다. 국세청 승인번호가 인쇄되지 않아 'WEB-작성일-공급자번호-일련번호'로 구분한다."""
+    if "고객번호" not in text:
+        raise ExpenseError("전자세금계산서·전자계산서 PDF가 아닙니다.")
+    registrations = re.findall(r"(?<!\d)(\d{3})\s*-\s*(\d{2})\s*-\s*(\d{5})(?!\d)", text)
+    if len(registrations) < 2:
+        raise ExpenseError("PDF에서 공급자·공급받는자 등록번호를 찾을 수 없습니다.")
+    lines = text.splitlines()
+    year = next((m for m in (re.match(r"\s*(20\d{2})\s+(\d{1,2})\s+(\d{1,2})\s", line) for line in lines) if m), None)
+    item_at = next((i for i, line in enumerate(lines)
+                    if re.match(r"\s*\d{1,2}\s+\d{1,2}\s+\S.*?\s(-?[\d,]+)\s+(-?[\d,]+)\s*$", line)), None)
+    if not year or item_at is None:
+        raise ExpenseError("PDF에서 작성일자·공급가액·세액을 찾을 수 없습니다. 이 서식은 아직 자동으로 못 읽어요.")
+    item = re.match(r"\s*(\d{1,2})\s+(\d{1,2})\s+(\S.*?)\s+(-?[\d,]+)\s+(-?[\d,]+)\s*$", lines[item_at])
+    issued = date_value(f"{year[1]}{int(year[2]):02d}{int(year[3]):02d}")
+    if (int(item[1]), int(item[2])) != (int(year[2]), int(year[3])):
+        raise ExpenseError("작성일자와 품목 날짜가 다릅니다. PDF를 확인하세요.")
+    supply, vat = amount(item[4]), amount(item[5])
+    rest = "\n".join(lines[item_at + 1:])
+    total = re.search(r"(?<![\d-])(\d{1,3}(?:,\d{3})+|\d+)(?![\d-])", rest)
+    if not total or amount(total[1]) != supply + vat or min(supply, vat) < 0 or vat == 0:
+        raise ExpenseError("공급가액 + 세액 = 합계를 확인할 수 없습니다. PDF를 확인하세요.")
+    serial = next((m[1] for m in (re.match(r"\s*\d{2}\s+(\d{5,8})\s*$", line) for line in lines) if m), "")
+    supplier_reg, buyer_reg = ("".join(r) for r in registrations[:2])
+    # 등록번호 줄 다음 줄의 첫 칸이 공급받는자 상호(공급자 상호는 그림), 칸이 좁아 '…컴퍼' / '니'처럼 줄이 나뉜다
+    reg_at = next(i for i, line in enumerate(lines) if len(re.findall(r"\d{3}\s*-\s*\d{2}\s*-\s*\d{5}", line)) >= 2)
+    names = [line.strip() for line in lines[reg_at + 1:reg_at + 3]]
+    buyer_name = re.split(r"\s{2,}", names[0])[0] if names else ""
+    if len(names) > 1 and re.fullmatch(r"\S{1,3}", names[1]):
+        buyer_name += names[1]
+    return {"type": "세금계산서", "approval": f"WEB-{issued}-{supplier_reg}-{serial or 'x'}", "issued": issued,
+            "supply": supply, "vat": vat, "total": supply + vat, "supplierRegNb": supplier_reg, "buyerRegNb": buyer_reg,
+            "supplier": None, "buyer": buyer_name, "receipt": "", "item": item[3].strip(), "webPrint": True}
+
+
 def read_invoice(path):
     path = Path(path).expanduser().resolve()
     raw = path.read_bytes()
@@ -143,7 +180,12 @@ def read_invoice(path):
     if not text.strip():
         raise ExpenseError(f"글자를 읽을 수 없는 PDF입니다(스캔본 등): {path.name}")
     try:
-        parsed = parse_invoice(text)
+        try:
+            parsed = parse_invoice(text)
+        except ExpenseError as error:
+            if "PDF가 아닙니다" not in str(error):
+                raise
+            parsed = parse_web_invoice(text)
     except ExpenseError as error:
         raise ExpenseError(f"{path.name}: {error}") from None
     return {**parsed, "file": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
@@ -373,6 +415,8 @@ def build_plan(invoices, context, options):
                "trCd": "", "trNm": item["supplier"] or "", "regNb": "",
                "empCd": account["userCode"], "empNm": account["userName"],
                "deptCd": account["deptCode"], "deptNm": account["deptName"],
+               **({"deptCd": previous["deptCd"], "deptNm": previous.get("deptNm") or ""}
+                  if options.get("precedentDept") and previous.get("deptCd") else {}),
                "bankCd": bank.get("bankCd") or "", "bankNm": bank.get("bankNm") or "",
                "baNb": plain_account(bank.get("decryptBaNb")), "depositorDc": bank.get("depositorDc") or "",
                "realDepositorDc": "", "realDepositorFg": "",
@@ -384,6 +428,8 @@ def build_plan(invoices, context, options):
         issues.extend(f"{index + 1}행: {message}" for message in ex.row_issues(row, snapshot))
         if row["vatAm"] != invoice["vat"]:
             issues.append(f"{index + 1}행: 이 용도는 세액을 공급가액에 합칩니다. 세금계산서 세액과 맞는 용도인지 확인하세요.")
+        if options.get("precedentDept") and not previous.get("deptCd"):
+            issues.append(f"{index + 1}행: 사용부서를 가져올 이전 문서가 없습니다.")
         if not item["precedent"]:
             warnings.append(f"{index + 1}행: '{item['supplier']}'로 승인된 이전 문서가 없어 적요·용도·프로젝트를 새로 정해야 합니다.")
         rows.append(row)
@@ -454,7 +500,8 @@ def options_from(args):
     return {"mode": args.mode, "vendor": args.vendor, "title": args.title, "memo": args.memo,
             "purpose": args.purpose, "project": args.project, "accountingDate": args.accounting_date,
             "payDate": args.pay_date, "paidDates": args.paid_date, "paidBy": args.paid_by,
-            "notes": args.note, "withdraw": args.withdraw, "attach": args.attach}
+            "notes": args.note, "withdraw": args.withdraw, "attach": args.attach,
+            "precedentDept": args.dept_from_precedent}
 
 
 def summary(plan):
@@ -464,7 +511,7 @@ def summary(plan):
             "행": [{"증빙": invoice["type"], "공급자": row["trNm"], "증빙일": row["issDt"], "지급요청일": row["payDt"],
                    "공급가액": row["supAm"], "세액": row["vatAm"], "합계": row["sumAm"],
                    "용도": f"{row['cashCd']} {row.get('cashNm', '')}".strip(), "적요": row["rmkDc"],
-                   "프로젝트": row.get("pjtNm") or row["pjtCd"], "승인번호": invoice["approval"],
+                   "프로젝트": row.get("pjtNm") or row["pjtCd"], "사용부서": row.get("deptNm") or row["deptCd"], "승인번호": invoice["approval"],
                    "결제일": match["paidDate"], "카드후보": match["cardMatches"]}
                   for row, invoice, match in zip(plan["rows"], plan["invoices"], plan["matching"])],
             "합계": sum(row["sumAm"] for row in plan["rows"]),
@@ -801,6 +848,8 @@ def main():
     command.add_argument("--note", action="append", help="비고 한 줄. 지정하면 기본 비고를 모두 대체")
     command.add_argument("--withdraw", action="append", help="MYSC 출금계좌 칸 한 줄. 인식용은 비워둔다")
     command.add_argument("--attach", action="append", help="함께 본문 첨부할 파일(반복). 카드 이용내역·거래명세서·마감 엑셀·사업자등록증·통장 사본 등")
+    command.add_argument("--dept-from-precedent", action="store_true",
+                         help="행의 사용부서를 같은 거래처 이전 문서와 같게 (사업 예산부서로 올리는 정기 건)")
     command.add_argument("--out", required=True)
     command.set_defaults(run=prepare)
     command = commands.add_parser("check", help="현재 그룹웨어 데이터로 저장 전 검증 (쓰기 없음)")

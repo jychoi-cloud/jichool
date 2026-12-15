@@ -426,6 +426,33 @@ def check_vendor_layouts():
     print("거래처 서식: 끊긴 상호·하이픈 계좌·같은 날 별건 구분 통과")
 
 
+def check_web_invoice():
+    """통신사 사이트 인쇄본: 제목·칸 이름이 그림이라 글자에 없다. 가상 번호."""
+    text = "\n".join([
+        "26. 12. 15. 오전 11:40                about:blank",
+        "                                   고객번호 : 123456789",
+        "                                       26     1231442",
+        "   111 - 22 - 33333                         444 - 55 - 66666",
+        "                                     주식회사 테스트컴퍼         홍길동",
+        "                                     니",
+        "   서울시 어딘가                           서울시 어딘가",
+        "   2026  12 04                1  6 8  7  8          1  6  8 7",
+        "  12 04  2026년 12월 서비스 이용료 매출                        16,878          1,687",
+        "       18,565",
+        "about:blank      1/1"])
+    parsed = tax.parse_web_invoice(text)
+    assert parsed["approval"] == "WEB-20261204-1112233333-1231442" and parsed["issued"] == "20261204"
+    assert (parsed["supply"], parsed["vat"], parsed["total"]) == (16878, 1687, 18565)
+    assert parsed["buyer"] == "주식회사 테스트컴퍼니" and parsed["supplier"] is None
+    for broken in (text.replace("18,565", "18,566"), text.replace("고객번호", "번호")):
+        try:
+            tax.parse_web_invoice(broken)
+        except ExpenseError:
+            pass
+        else:
+            raise AssertionError("맞지 않는 인쇄본을 받아들였습니다.")
+
+
 if __name__ == "__main__":
     check_parse()
     check_plan()
@@ -434,3 +461,4 @@ if __name__ == "__main__":
     check_resume()
     check_layout_compat()
     check_vendor_layouts()
+    check_web_invoice()
